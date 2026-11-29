@@ -188,16 +188,17 @@ if a call stalls, interrupt the probe rather than waiting for it to time out. Fr
 python probe.py
 ```
 
-**Expected output (shape):**
+**Expected output** against `cratis/chronicle:16.38.2-development`:
 
 ```text
-without token: <gRPC status name>
-with token: <response type name>
+without token: UNAUTHENTICATED
+with token: CommandResult
 ```
 
-Look for `UNAUTHENTICATED` on the first line. The probe prints that line only if the call without a token raises
-a gRPC error. The second line prints the Python type of the response to the authenticated call, not its contents. That type name does not prove that the command
-succeeded, that anything persisted, or that tenants are isolated.
+The first line is the gRPC status of the rejected call without a token. If it is missing, the kernel accepted
+that call. The second line is the Python type of the response to the authenticated call, not its
+contents. That type name does not prove that the command succeeded, that anything persisted, or that tenants are
+isolated.
 
 ## First executable milestone
 
