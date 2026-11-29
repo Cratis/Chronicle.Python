@@ -1,7 +1,15 @@
 # Building the Chronicle Python client
 
-This guide defines the starting sequence for a Python client. It keeps the first contribution small enough to
-review and verify while preserving Chronicle's generated wire contract.
+Use the probe in this guide to check that your local Cratis Chronicle kernel rejects a gRPC call without a
+bearer token and returns a response with one. The probe calls the generated contracts directly. The Python
+package exposes `__version__` and a [connection-string parser](connection-strings.md), but no application API for
+appending, reading, or subscribing to events.
+
+## Set up from source
+
+With Python 3.10 or newer, follow the [development setup](../README.md#development-setup) to clone the repository,
+activate a virtual environment, install the checkout with `python -m pip install -e ".[dev]"`, and verify that
+both packages import. Keep that environment active for the probe. You also need Docker to run the local kernel.
 
 ## Architecture boundary
 
@@ -38,7 +46,7 @@ The development kernel listens on port `35000`. Its single listener uses TLS and
 token endpoint, and the Workbench. The development image generates a self-signed certificate at startup and accepts
 built-in development client credentials.
 
-Start the development image that matches the contracts version, bound to the loopback interface only:
+In a separate terminal, start the development image that matches the contracts version, bound to loopback only:
 
 ```shell
 docker run --rm -p 127.0.0.1:35000:35000 cratis/chronicle:16.38.2-development
@@ -112,18 +120,20 @@ Confirm that the kernel issues tokens before debugging a client. With the kernel
 running:
 
 ```shell
-curl --insecure https://localhost:35000/connect/token \
+curl --insecure --silent --show-error --output /dev/null --write-out '%{http_code}\n' \
+  https://localhost:35000/connect/token \
   -d grant_type=client_credentials \
   -d client_id=chronicle-dev-client \
   -d client_secret=chronicle-dev-secret
 ```
 
-`--insecure` skips certificate validation and is only acceptable against this local development kernel. A working
-kernel returns JSON with `access_token`, `token_type` (`Bearer`), and `expires_in`. A wrong secret returns HTTP 401.
+Expect HTTP `200`; a wrong secret returns `401`. The command discards the JSON body because it contains the
+access token. Never print tokens or include them in logs or issue reports. Use only development credentials here:
+`--insecure` skips certificate validation, and the probe below trusts whatever certificate the local kernel presents.
 
-The following probe exercises the same path through the generated contracts: it trusts the kernel's own
-certificate, obtains a token, and calls `EnsureEventStore` once without and once with the bearer token. It is a
-contributor diagnostic built on the internal contracts package, not the planned public client API.
+Save the following as `probe.py` at the root of your checkout. It obtains one token for this run and does not
+check its lifetime (`expires_in`) or refresh it. If it expires before the authenticated call, rerun the probe
+to obtain a fresh token.
 
 ```python
 import asyncio
@@ -170,14 +180,24 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Run it from the activated development environment. Against `cratis/chronicle:16.38.2-development` it prints:
+Run this only against the disposable local kernel: `EnsureEventStore` asks the kernel to create `python-probe`
+if it does not exist. Stopping the container removes its data. Neither gRPC call sets a per-call deadline, so
+if a call stalls, interrupt the probe rather than waiting for it to time out. From the checkout root, run:
 
-```text
-without token: UNAUTHENTICATED
-with token: CommandResult
+```shell
+python probe.py
 ```
 
-The probe creates an event store named `python-probe` in the development kernel. Stopping the container removes it.
+**Expected output (shape):**
+
+```text
+without token: <gRPC status name>
+with token: <response type name>
+```
+
+Look for `UNAUTHENTICATED` on the first line. The probe prints that line only if the call without a token raises
+a gRPC error. The second line prints the Python type of the response to the authenticated call, not its contents. That type name does not prove that the command
+succeeded, that anything persisted, or that tenants are isolated.
 
 ## First executable milestone
 

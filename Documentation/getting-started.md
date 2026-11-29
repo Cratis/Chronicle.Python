@@ -1,8 +1,9 @@
 # Getting started
 
-Chronicle.Python does not yet expose a usable client API or published package. This page will become the
-installation and first-append guide when the
-[initial authenticated append milestone](https://github.com/Cratis/Chronicle.Python/issues/4) passes its tests.
+If you need to append, read, or subscribe to events in an application today, choose one of the other
+Cratis Chronicle clients listed below. Chronicle.Python is a scaffold: its parser can tell you which endpoint a
+connection string describes, but the package cannot connect to it. The
+[initial authenticated append milestone](https://github.com/Cratis/Chronicle.Python/issues/4) tracks the first append.
 
 ## What works today
 
@@ -16,6 +17,7 @@ installation and first-append guide when the
 
 ## Contribute
 
-To contribute now, follow [Building the Chronicle Python client](client-development-guide.md) and the repository
-[contribution guide](../CONTRIBUTING.md). The development guide shows how to run a local kernel and check the
-token and gRPC path before you write client code.
+To work on the Python client, follow [Building the Chronicle Python client](client-development-guide.md).
+Its probe uses the generated contracts directly to check authentication and gRPC against a local kernel.
+It is a contributor diagnostic, not an application example. See the [contribution guide](../CONTRIBUTING.md)
+for the checks to run before submitting a change.
