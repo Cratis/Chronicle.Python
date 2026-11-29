@@ -2,18 +2,19 @@
 
 [![Build](https://github.com/Cratis/Chronicle.Python/actions/workflows/build.yml/badge.svg)](https://github.com/Cratis/Chronicle.Python/actions/workflows/build.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Discord](https://img.shields.io/discord/1182595891576717413?label=Discord&logo=discord&color=7289da)](https://discord.gg/kt4AMpV8WV)
 
-This repository is the experimental Python client for [Cratis Chronicle](https://github.com/Cratis/Chronicle),
-the open-source (MIT) event-sourcing database and processing runtime — an event store for building event-sourced
-and CQRS applications. It is being established as an idiomatic, async-first layer over Chronicle's generated gRPC
-contracts. Python joins the existing [.NET](https://github.com/Cratis/Chronicle),
+This repository contains the package structure, quality gates, contribution workflow, and client-development
+guide for a Python client for [Cratis Chronicle](https://github.com/Cratis/Chronicle). It is for contributors
+building the client: there is no client API yet, the `cratis_chronicle` package exposes `__version__` and a
+connection-string parser that opens no connection, and no package is published to PyPI.
+
+Chronicle is the open-source (MIT) event-sourcing database and processing runtime — an event store for building
+event-sourced and CQRS applications. The Python client is intended to provide an idiomatic, async-first layer
+over Chronicle's generated gRPC contracts alongside the existing [.NET](https://github.com/Cratis/Chronicle),
 [TypeScript](https://github.com/Cratis/Chronicle.TypeScript), [Kotlin/Java](https://github.com/Cratis/Chronicle.Kotlin),
-and [Elixir](https://github.com/Cratis/Chronicle.Elixir) Chronicle clients.
-
-> [!IMPORTANT]
-> The client is in its initial implementation stage. It has no usable client API yet: the `cratis_chronicle`
-> package exposes `__version__` and a connection-string parser that opens no connection. Nothing is published to
-> PyPI, and no compatibility, feature-parity, or support commitment is implied.
+and [Elixir](https://github.com/Cratis/Chronicle.Elixir) clients. No compatibility, feature-parity, or support
+commitment is implied.
 
 ## Current status
 
@@ -35,6 +36,8 @@ Chronicle kernel.
 2. Follow the [client development guide](Documentation/client-development-guide.md).
 3. Start with [async OAuth token handling](https://github.com/Cratis/Chronicle.Python/issues/3), the next step after connection-string parsing.
 4. Submit a pull request from a fork or branch.
+
+Questions: ask the Cratis team and other developers on the [Cratis Discord](https://discord.gg/kt4AMpV8WV).
 
 ## Development setup
 
