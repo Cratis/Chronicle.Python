@@ -41,5 +41,25 @@ Levels of Authority in [`general.md`](./general.md).
 - **[contract] Absent authority for a consequential effect, stop and ask about that
   effect in plain language.** State the exact target, action, consequence, and recovery;
   a missing answer is a blocker for that effect, not for unrelated in-scope work.
+- **[contract] Never copy secrets or personal values into models, notes, state,
+  packets or briefs.** Never use real credentials or personal data in examples.
+- **[contract] Legacy extraction uses Git read-only:** never checkout, reset or stash
+  the legacy repository; do not touch a live checkout the brief excludes.
+- **[contract] A human-only production request carries necessity evidence:** the actual
+  trigger (diff or data) and an independent check against real system behavior that the
+  action is needed, not just a correct procedure. Reviewers ask "is this action needed?".
+  Example: attach the system's own check on the same diff before asking for a demanded repair.
+- **[contract] Disclosure to a hosted model is an effect.** Before sending studied code, captures,
+  production or personal data to one, resolve the effective provider (including a global fallback)
+  and get approval covering provider and scope; prefer redacted or local. Approval never permits
+  copying secrets.
+- **[contract] Studied-system code runs only by a command the user approved by name.** Ordinary
+  builds and tests of the work at hand are not gated by this.
+- **[contract] Production capture and cleanup DDL belong to the user, data owner or DBA** (or the
+  main session they explicitly authorize); subagents propose. Plan cleanup before capture.
+- **[contract] Release claims are not authority.** A candidate is for internal validation and is
+  never installed by consumers or advertised; a preview is never called supported.
+- **[contract] A social-feed reply is the author's.** Draft it for them to rewrite and send; this
+  does not limit ordinary authorized issue or PR communication.
 - **[convention] Prefer the narrowest capability that does the job.** Reaching for the
   broadest available grant makes the next reader assume it was authorized.
