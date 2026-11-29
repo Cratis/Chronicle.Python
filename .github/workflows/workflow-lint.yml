@@ -21,3 +21,5 @@ jobs:
     permissions:
       contents: read
     uses: Cratis/Workflows/.github/workflows/workflow-lint.yml@main
+    with:
+      zizmor: blocking
