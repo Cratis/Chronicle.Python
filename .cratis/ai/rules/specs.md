@@ -8,16 +8,30 @@ paths:
 
 # How to Write Specs
 
+[Criticality tiers](./criticality-tiers.md) determine when specs are required.
+The conventions below govern writing specs, not whether every change needs them.
+
 We call automated tests **specs** (specifications), not tests. This is deliberate — specs are executable documentation that describe what the system *does*, written in the language of the domain. A new developer should be able to read the spec folder structure like a table of contents and understand the system's behavior without opening a single source file.
 
 This philosophy comes from Specification by Example and BDD (Behavior Driven Development). The goal is human-readable, navigable specifications that double as a living contract.
 
 ## Core Philosophy
 
-- **Specify behaviors, not implementations.** A spec should verify what a method *promises from its signature* — its contract with callers. If the implementation changes but the contract holds, specs should still pass. When they don't, the spec was testing the wrong thing.
-- **One behavior, one spec.** Every public method that performs an action gets its own `when_` folder or file. Never bundle multiple behaviors into one spec — it obscures what broke and why.
+- **Specify behaviors, not implementations.** Verify the contract with callers. If the implementation changes but the contract holds, specs should still pass. When they don't, the spec was testing the wrong thing.
+- **Specify distinct caller-visible promises and consequential failures, not methods.** Extend or parameterize a spec when setup and contract are shared. A new method, adapter, or input value alone does not require a spec file.
 - **Specs are documentation first.** The folder tree, class names, and `should_` assertions form a specification anyone can read. Optimize for readability over DRY. A little repetition in setup is fine if it makes the spec self-contained and clear.
-- **Do not test logging** — it is too fragile and provides no value. Don't test simple delegation or trivial getters either. The cost of maintaining these specs exceeds the value they provide.
+- **Do not test logging** — ordinary diagnostic messages are too fragile. This never overrides audit or redaction checks. Don't test simple delegation or trivial getters either. The cost of maintaining these specs exceeds the value they provide.
+
+## Design for removal
+
+A vertical slice is the unit of deletion. From the event model, start with one
+Given/When/Then boundary spec per command outcome and per view. This is a starting
+point, not a cap. Do not assert prose, file layout, or third-party markup. Mock only
+costly, dangerous, or nondeterministic boundaries.
+
+Before deleting a slice, check dependencies. Delete its private implementation
+and specs with it only after that check. Keep event types, upcasters and historical
+readers, replay fixtures, audit and redaction checks, and durable contract tests.
 
 ## Folder & File Structure
 
@@ -85,9 +99,9 @@ A sub-folder under `when_` is only needed when that condition has its **own** mu
 The goal is to cover *decisions and transformations* — code where bugs hide. Simple plumbing that the compiler already validates is noise.
 
 **Write specs for:**
-- Public methods that perform actions (behaviors)
-- Methods with branching logic or business rules
-- Methods that coordinate between dependencies
+- Caller-visible outcomes and consequential failures
+- Decisions and transformations that enforce business rules
+- Observable behavior that depends on wiring or coordination
 
 **Do NOT write specs for:**
 - Simple auto-properties (`public string Name { get; set; }`)
@@ -98,13 +112,19 @@ The goal is to cover *decisions and transformations* — code where bugs hide. S
 
 **Avoid file names starting with:** `when_getting_*`, `when_returning_*` — if a spec name starts with "getting" or "returning", it's probably testing a simple getter, which is not worth specifying.
 
+## Choosing the harness
+
+Call the code. A function whose result depends only on its arguments is specified by calling it with those arguments and asserting the result: no host, container or harness. Use a harness (scenario, fixture, in-memory engine) for behavior that exists only in the framework: discovery, attribute- or convention-driven wiring, authorization, persistence-time rules and declarative mappings. Name each such spec after the wiring it proves, and do not repeat through the harness a decision a plain call already proves.
+
+Substitute collaborators (a service, a clock, a sender) freely in a plain call. Never substitute the event store, a read-model store or the pipeline as proof of persistence, projection or pipeline behavior: either make the code a pure function of its inputs, or keep the harness. Harness coverage is an obligation per behavior the framework owns, not a quota. Fast, parallel-safe harnesses are required by [fast-feedback.md](./fast-feedback.md).
+
 ## Multiple Outcomes
 
 Each distinct outcome deserves its own spec file. This keeps specs small, focused, and independently verifiable. When a spec fails, you immediately know *which* outcome broke — no debugging through a multi-assertion file.
 
 - When a behavior has multiple outcomes, create a `when_<behavior>/` folder with separate files for each outcome.
 - For simple behaviors with a single outcome, use a single file: `when_<behavior>`.
-- Never write a single file that tests an entire class.
+- Never write a single file that tests an entire class's unrelated behaviors. **C# declarative read-model mappings are the exception:** use one scenario class per read model by default (another only for a sequence that cannot share it, such as a removal or another key), one shared event sequence with captured intermediate states, and many read-only facts for fields and lifecycle outcomes. See [specs.scenarios.csharp.md](./specs.scenarios.csharp.md) for scenario selection and cost budgets.
 
 ## Reusable Context
 
@@ -130,4 +150,5 @@ This file is the shared base. For the concrete patterns:
 - [specs.csharp.md](./specs.csharp.md) — C#: the universal `Cratis.Specifications` base + NSubstitute (both profiles; this is what framework/library specs use).
 - [specs.scenarios.csharp.md](./specs.scenarios.csharp.md) — C# **application** profile: the in-process scenario family (`CommandScenario`, `EventScenario`, `ReadModelScenario`, `ReactorScenario`) + out-of-process Chronicle integration.
 - [specs.typescript.md](./specs.typescript.md) — TypeScript framework-package specs (`given()` helper).
+- [specs.elixir.md](./specs.elixir.md) — Elixir: `.exs` scripts in `for_*`/`when_*` folders with no `_test` suffix (never in a release), `should` assertions, `given/` contexts.
 - [frontend-testing.md](./frontend-testing.md) — application frontend specs (view models, React components).
