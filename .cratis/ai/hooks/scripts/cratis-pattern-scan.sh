@@ -19,11 +19,16 @@ set -euo pipefail
 [ "${CRATIS_HOOKS_SKIP_SCAN:-0}" = "1" ] && exit 0
 
 input="$(hook_read_stdin)"
+if ! hook_have jq; then
+    # Only a session key is needed to de-duplicate this advisory when JSON parsing is unavailable.
+    session="$(sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$input")"
+    if state_dir="$(hook_state_dir "${session:-nosession}")"; then
+        hook_claim_once "$state_dir/pattern-scan-missing-jq.seen" missing-jq || exit 0
+    fi
+    printf 'cratis-pattern-scan: jq is not installed; pattern scanning is off until jq is installed.\n' >&2
+    exit 0
+fi
 [ -n "$input" ] || exit 0
-
-# jq is the repository's established JSON dependency. If it is not
-# installed the hook degrades to a silent no-op rather than breaking the session.
-hook_have jq || exit 0
 
 root="$(hook_repo_root)"
 cwd="$(hook_json "$input" '.cwd')"
@@ -62,22 +67,28 @@ else
 fi
 
 # One record per line. Fields separated by US (0x1f); list members inside a field by SOH (0x01).
-# `join` is used instead of @tsv because @tsv escapes backslashes, which would corrupt regexes.
-records="$(printf '%s' "$merged" | jq -r '
+# Raw output preserves regex backslashes (@tsv would escape them). Emit list members separately:
+# jq join repeatedly copies its growing string, making large glob lists quadratic.
+records="$(printf '%s' "$merged" | jq -j '
+    def emit_joined($separator):
+        . as $items
+        | range(0; length) as $index
+        | (if $index > 0 then $separator else "" end),
+          ([$items[$index]] | join(""));
     .patterns // []
     | map(select((.enabled // true) == true))
     | .[]
-    | [ .id,
-        .pattern,
-        .message,
-        (.rule // ""),
-        ((.paths // ["**/*"]) | join("")),
-        ((.exclude_paths // []) | join("")),
-        ((.requires_in_file // []) | join("")),
-        ((.absent_in_file // []) | join("")),
-        (.within_type_attribute // ""),
-        ((.join_lines // 1) | tostring) ]
-    | join("")
+    | [ ([ .id, .pattern, .message, (.rule // "") ] | join("")),
+        ([ (.paths // ["**/*"]),
+           (.exclude_paths // []),
+           (.requires_in_file // []),
+           (.absent_in_file // []) ]
+         | .[] | "", emit_joined("")),
+        "",
+        ([ (.within_type_attribute // ""),
+           ((.join_lines // 1) | tostring) ] | join("")),
+        "\n" ]
+    | .[]
 ' 2>/dev/null || true)"
 [ -n "$records" ] || exit 0
 
@@ -189,7 +200,7 @@ EOF
 
 context="Cratis rule check on the file you just edited (deterministic pattern pass, not a build):
 ${findings}
-These are framework contracts from .cratis/ai/rules/general.md. Fix them now rather than at the quality gate."
+Framework-contract reminders come from .cratis/ai/rules/general.md: fix them now rather than at the quality gate. Reminders explicitly marked advisory require review only; they are not gate failures."
 
 jq -n --arg ctx "$context" '{
     systemMessage: "cratis-hooks: rule reminder appended to context",
