@@ -6,8 +6,8 @@
 
 This repository contains the package structure, quality gates, contribution workflow, and client-development
 guide for a Python client for [Cratis Chronicle](https://github.com/Cratis/Chronicle). It is for contributors
-building the client: there is no client API yet, the `cratis_chronicle` package exposes only `__version__`, and
-no package is published to PyPI.
+building the client: there is no client API yet, the `cratis_chronicle` package exposes `__version__` and a
+connection-string parser that opens no connection, and no package is published to PyPI.
 
 Chronicle is the open-source (MIT) event-sourcing database and processing runtime — an event store for building
 event-sourced and CQRS applications. The Python client is intended to provide an idiomatic, async-first layer
@@ -34,7 +34,7 @@ Chronicle kernel.
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md).
 2. Follow the [client development guide](Documentation/client-development-guide.md).
-3. Start with [connection-string parsing](https://github.com/Cratis/Chronicle.Python/issues/2), the current good-first-issue contribution.
+3. Start with [async OAuth token handling](https://github.com/Cratis/Chronicle.Python/issues/3), the next step after connection-string parsing.
 4. Submit a pull request from a fork or branch.
 
 Questions: ask the Cratis team and other developers on the [Cratis Discord](https://discord.gg/kt4AMpV8WV).
