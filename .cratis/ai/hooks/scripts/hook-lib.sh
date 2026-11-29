@@ -2,8 +2,8 @@
 # cratis-ai-managed: hooks/scripts/hook-lib.sh
 # Shared helpers for the Cratis enforcement hooks.
 #
-# Sourced by cratis-guard-writes.sh, cratis-guard-store-mutations.sh, cratis-pattern-scan.sh and
-# cratis-quality-gate.sh.
+# Sourced by cratis-guard-secrets.sh, cratis-guard-writes.sh, cratis-guard-store-mutations.sh,
+# cratis-pattern-scan.sh and cratis-quality-gate.sh.
 # Portable: bash 3.2 (macOS system bash) and up, BSD + GNU userland. No GNU-only flags,
 # no `mapfile`/`readarray`, no associative arrays, no `eval`.
 set -euo pipefail
@@ -33,6 +33,27 @@ hook_have() {
 # Read all of stdin. Never fails on an empty pipe.
 hook_read_stdin() {
     cat 2>/dev/null || true
+}
+
+# Shared installation hint, without a trailing newline so guards can append their warning.
+hook_jq_install_hint() {
+    printf 'Stop and ask the user to install jq (macOS: brew install jq; Debian/Ubuntu: sudo apt-get install jq;\n'
+    printf 'Windows: winget install jqlang.jq), then retry.'
+}
+
+# Refuse the tool call when jq is missing: $1 is the guard name, $2 the variable that lets a person run without it.
+# A guard that cannot read the tool call cannot check it, so this ends the sourcing script with exit 2
+# (the deny signal every wired harness honors). It uses only builtins, so it works without jq.
+hook_require_jq() {
+    hook_have jq && return 0
+    {
+        printf 'BLOCKED by %s: jq is not installed, so this guard cannot read the tool call and refuses every call until it is.\n' "$1"
+        hook_jq_install_hint
+        printf ' Do not work around the guard.\n'
+        printf 'A person who accepts running without this guard sets %s=1 in the environment the agent\n' "$2"
+        printf 'harness was started from; setting it inside the command has no effect.\n'
+    } >&2
+    exit 2
 }
 
 # Extract a single scalar from a JSON document on $1 using the jq path in $2.
@@ -94,19 +115,21 @@ hook_glob_awk_lib='
 '
 
 # Does path $1 match any of the newline-separated globs on stdin?
+# Drain stdin after a match: under pipefail, an upstream SIGPIPE would turn success into failure.
 hook_glob_match() {
     CRATIS_GLOB_PATH="$1" awk "$hook_glob_awk_lib"'
         BEGIN { p = ENVIRON["CRATIS_GLOB_PATH"]; found = 0 }
+        found { next }
         { g = $0; sub(/^[ \t]+/, "", g); sub(/[ \t\r]+$/, "", g) }
         g == "" { next }
-        { if (p ~ g2re(g)) { found = 1; exit } }
+        { if (p ~ g2re(g)) found = 1 }
         END { exit(found ? 0 : 1) }
     '
 }
 
 # The other direction: print the FIRST newline-separated path on stdin matching any of the
 # newline-separated globs in $1, and exit 0. Prints nothing and exits 1 when none matches,
-# or when $1 holds no glob.
+# or when $1 holds no glob. Like hook_glob_match, it drains stdin instead of exiting early.
 #
 # hook_glob_match answers "does this one path match?" and costs a process per path, which is
 # right for the handful of changed files a hook sees. Discovery asks the mirror question over
@@ -122,12 +145,12 @@ hook_glob_first_match() {
             }
             found = 0
         }
-        count == 0 { exit }
+        count == 0 || found { next }
         { p = $0; sub(/[ \t\r]+$/, "", p) }
         p == "" { next }
         {
             for (i = 1; i <= count; i++) {
-                if (p ~ res[i]) { print p; found = 1; exit }
+                if (p ~ res[i]) { print p; found = 1; break }
             }
         }
         END { exit(found ? 0 : 1) }
