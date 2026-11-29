@@ -314,7 +314,15 @@ def test_the_last_skip_tls_validation_wins() -> None:
     assert options.skip_tls_validation is True
 
 
-@pytest.mark.parametrize("value", ["", "1", "0", "yes", "no", "tru", "true%20"])
+def test_rejects_a_non_ascii_lookalike_of_skip_tls_validation() -> None:
+    with pytest.raises(UnsupportedOptionError) as caught:
+        parse_connection_string("chronicle://host/?skipTlsValidation=false&%C5%BFkipTlsValidation=true")
+
+    assert "\u017fkipTlsValidation" not in str(caught.value)
+    assert "%C5%BFkipTlsValidation" not in str(caught.value)
+
+
+@pytest.mark.parametrize("value", ["", "1", "0", "yes", "no", "tru", "true%20", "fal%C5%BFe"])
 def test_rejects_a_skip_tls_validation_that_is_not_a_bool(value: str) -> None:
     with pytest.raises(UnsupportedOptionError):
         parse_connection_string(f"chronicle://localhost?skipTlsValidation={value}")

@@ -296,7 +296,9 @@ def _parse_query(query: str, *, has_credentials: bool) -> bool:
     if not query:
         return True
 
-    pairs = [(name.casefold(), value) for name, value in parse_qsl(query, keep_blank_values=True)]
+    pairs = [
+        (name.lower() if name.isascii() else name, value) for name, value in parse_qsl(query, keep_blank_values=True)
+    ]
     if not pairs:
         raise UnsupportedOptionError("An empty query string is not supported")
 
@@ -314,9 +316,10 @@ def _parse_query(query: str, *, has_credentials: bool) -> bool:
     skip_tls_validation = True
     for name, value in pairs:
         if name == _SKIP_TLS_VALIDATION:
-            if value.casefold() not in _BOOLEANS:
+            boolean = _BOOLEANS.get(value.lower()) if value.isascii() else None
+            if boolean is None:
                 raise UnsupportedOptionError("The 'skipTlsValidation' option must be 'true' or 'false'")
-            skip_tls_validation = _BOOLEANS[value.casefold()]
+            skip_tls_validation = boolean
         elif name == _API_KEY:
             if value:
                 raise UnsupportedOptionError("The 'apiKey' authentication option is not supported yet")
