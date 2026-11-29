@@ -736,6 +736,24 @@ def test_idna_conversion_failures_raise_a_chain_free_host_error(host: str) -> No
 @pytest.mark.parametrize(
     "host",
     [
+        "\u0301a.example",
+        "xn--a-wbb.example",
+        "www.\u0903a.example",
+        "www.\u20dda.example",
+    ],
+)
+def test_rejects_a_host_label_that_starts_with_a_combining_mark(host: str) -> None:
+    with pytest.raises(InvalidHostError) as caught:
+        parse_connection_string(f"chronicle://{host}")
+
+    assert host not in str(caught.value)
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
         "ｅｘａｍｐｌｅ.com",
         "１２７．０．０．１",
         "ex\u034fample.com",

@@ -265,7 +265,10 @@ def _encode_idn_host(host: str) -> str:
         try:
             ascii_label = label.lower().encode("idna").decode("ascii")
             round_trip_label = ascii_label.encode("ascii").decode("idna")
-            if not label.isascii() and round_trip_label != unicodedata.normalize("NFC", label).lower():
+            # The codec accepts leading combining marks even though IDNA forbids them.
+            if round_trip_label and unicodedata.category(round_trip_label[0]).startswith("M"):
+                ascii_label = None
+            elif not label.isascii() and round_trip_label != unicodedata.normalize("NFC", label).lower():
                 ascii_label = None
         except UnicodeError:
             ascii_label = None
