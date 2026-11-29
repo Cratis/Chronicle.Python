@@ -75,7 +75,8 @@ parse_connection_string("chronicle://localhost:35000/?skipTlsValidation=false").
 
 ## Rejected input
 
-Every rejection is a subclass of `ConnectionStringError` (itself a `ValueError`).
+Invalid connection strings raise subclasses of `ConnectionStringError` (itself a `ValueError`).
+Passing a non-string argument raises `TypeError`.
 
 | Input | Error |
 | --- | --- |
