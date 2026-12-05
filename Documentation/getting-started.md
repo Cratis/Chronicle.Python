@@ -2,14 +2,20 @@
 
 Chronicle.Python is the experimental, async-first Python client for Cratis Chronicle. You describe events as
 dataclasses, append them to the event log, and let reducers, projections and reactors build read models and side
-effects from them. The API can still change without notice, and nothing is published to PyPI yet.
+effects from them. The API can still change without notice, and it is not published to PyPI.
 
 The snippets below are excerpts of [`Samples/library`](../Samples/library/main.py), which runs all of them
 against a local kernel.
 
 ## Install
 
-You need Python 3.10 or newer and Git. Install from a checkout, as in the [development setup](../README.md#development-setup).
+You need Python 3.10 or newer and Git. Add the client as a dependency from GitHub, as in
+[Add it to your project](../README.md#add-it-to-your-project):
+
+```shell
+python -m pip install "cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@main"
+```
+
 The generated contracts (`cratis-chronicle-contracts`) are installed straight from the
 [Chronicle repository](https://github.com/Cratis/Chronicle/tree/main/Source/Clients/Python); their build generates the
 gRPC stubs, so the install needs network access to GitHub.

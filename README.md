@@ -7,7 +7,7 @@
 The experimental, async-first Python client for [Cratis Chronicle](https://github.com/Cratis/Chronicle), the
 open-source (MIT) event-sourcing database and processing runtime. Describe events as dataclasses, append them, and
 let reducers, projections and reactors build read models and side effects from them. The API can change without
-notice, and no package is published to PyPI yet.
+notice. It is not on PyPI; add it as a dependency straight from GitHub.
 
 ```python
 async with ChronicleClient("chronicle://localhost:35000") as client:
@@ -15,6 +15,36 @@ async with ChronicleClient("chronicle://localhost:35000") as client:
     await store.event_log.append(book_id, BookAdded("Dune", "Frank Herbert", isbn))
     loans = await store.read_models.get_instance_by_key(BookLoans, str(book_id))
 ```
+
+## Add it to your project
+
+You need Python 3.10 or newer and Git. The client is installed from this repository, and pip builds its generated
+contracts (`cratis-chronicle-contracts`) from the [Chronicle repository](https://github.com/Cratis/Chronicle/tree/main/Source/Clients/Python),
+so the install needs network access to GitHub.
+
+In `pyproject.toml`:
+
+```toml
+[project]
+dependencies = [
+    "cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@main",
+]
+```
+
+In `requirements.txt`:
+
+```text
+cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@main
+```
+
+Or directly:
+
+```shell
+python -m pip install "cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@main"
+```
+
+Replace `main` with a commit SHA to pin a version. The contracts follow Chronicle's `main` branch, and so the newest
+kernel.
 
 Start with [Getting started](Documentation/getting-started.md); [`Samples/library`](Samples/library/main.py) runs
 every feature against a local kernel.
@@ -27,7 +57,7 @@ every feature against a local kernel.
 | Event types, append, append many, read, concurrency scopes, constraints | Implemented |
 | Reducers, declarative projections, reactors, read models by key | Implemented |
 | Everything else the .NET client offers | See [Feature coverage](Documentation/feature-coverage.md) |
-| `cratis-chronicle` on PyPI | Not published. Install from a source checkout |
+| `cratis-chronicle` on PyPI | Not published. Add it from GitHub, as in [Add it to your project](#add-it-to-your-project) |
 | Generated contracts (`cratis-chronicle-contracts`) | Not on PyPI. Installed from [`Source/Clients/Python`](https://github.com/Cratis/Chronicle/tree/main/Source/Clients/Python) in the Chronicle repository, which generates the gRPC stubs as it builds |
 | Python versions | 3.10 or newer; CI runs 3.10, 3.11, 3.12, 3.13, and 3.14 |
 | Shared Chronicle documentation (language tabs) | Not integrated. Tracked by [Python examples in shared Chronicle documentation](https://github.com/Cratis/Chronicle.Python/issues/5) |
