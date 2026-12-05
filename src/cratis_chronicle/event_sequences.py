@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import IntEnum
 from typing import Any, Protocol
@@ -98,6 +98,8 @@ class ConcurrencyScope:
 
 
 _NO_CONCURRENCY = sequences_pb2.ConcurrencyScope(SequenceNumber=EventSequenceNumber.UNAVAILABLE)
+_DEFAULT_STREAM_TYPE = "All"
+_DEFAULT_STREAM_ID = "Default"
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,23 +425,30 @@ class EventSequence:
     def _stub(self) -> sequences_pb2_grpc.EventSequencesStub:
         return self._connection.stub(sequences_pb2_grpc.EventSequencesStub)
 
-    async def _definition_scope(
-        self, event_source_id: str, route: Route, event_stream_id: str | None
-    ) -> ConcurrencyScope | None:
+    @staticmethod
+    def _definition_scope(route: Route, event_stream_id: str | None) -> ConcurrencyScope | None:
         dimensions = route.dimensions
         if dimensions == ConcurrencyDimensions.NONE:
             return None
-        by_source_id = bool(dimensions & ConcurrencyDimensions.EVENT_SOURCE_ID)
-        source_type = route.source_type if dimensions & ConcurrencyDimensions.EVENT_SOURCE_TYPE else None
-        stream_type = route.stream_type if dimensions & ConcurrencyDimensions.EVENT_STREAM_TYPE else None
-        stream_id = event_stream_id if dimensions & ConcurrencyDimensions.EVENT_STREAM_ID else None
-        tail = await self.get_tail_sequence_number(
-            event_source_id=event_source_id if by_source_id else None,
-            event_source_type=source_type,
-            event_stream_type=stream_type,
-            event_stream_id=stream_id,
+        return ConcurrencyScope(
+            event_source_id=bool(dimensions & ConcurrencyDimensions.EVENT_SOURCE_ID),
+            event_source_type=route.source_type if dimensions & ConcurrencyDimensions.EVENT_SOURCE_TYPE else None,
+            event_stream_type=(route.stream_type or _DEFAULT_STREAM_TYPE)
+            if dimensions & ConcurrencyDimensions.EVENT_STREAM_TYPE
+            else None,
+            event_stream_id=(event_stream_id or _DEFAULT_STREAM_ID)
+            if dimensions & ConcurrencyDimensions.EVENT_STREAM_ID
+            else None,
         )
-        return ConcurrencyScope(tail, by_source_id, source_type, stream_type, stream_id)
+
+    async def _scope_at_tail(self, event_source_id: str, scope: ConcurrencyScope) -> ConcurrencyScope:
+        tail = await self.get_tail_sequence_number(
+            event_source_id=event_source_id if scope.event_source_id else None,
+            event_source_type=scope.event_source_type,
+            event_stream_type=scope.event_stream_type,
+            event_stream_id=scope.event_stream_id,
+        )
+        return replace(scope, sequence_number=tail)
 
     async def append(
         self,
@@ -531,8 +540,8 @@ class EventSequence:
         if route is not None:
             event_source_type = route.source_type
             event_stream_type = route.stream_type or event_stream_type
-            if concurrency_scope is None:
-                concurrency_scope = await self._definition_scope(source_id, route, event_stream_id)
+            if concurrency_scope is None and (scope := self._definition_scope(route, event_stream_id)) is not None:
+                concurrency_scope = await self._scope_at_tail(source_id, scope)
         request_type = sequences_pb2.AppendRequest if idempotency_key is None else sequences_pb2.AppendOnceRequest
         request = request_type(
             EventStore=self._event_store,
@@ -568,6 +577,8 @@ class EventSequence:
         source_id: str,
         events: Sequence[tuple[object, Route | None, str | None]],
         explicit_scope: ConcurrencyScope | None,
+        *,
+        keyed: bool = False,
     ) -> list[sequences_pb2.EventSourceConcurrencyScope]:
         if explicit_scope is not None:
             return [
@@ -575,13 +586,19 @@ class EventSequence:
             ]
 
         scopes = [
-            await self._definition_scope(source_id, route, stream_id)
+            scope
             for _, route, stream_id in events
-            if route is not None
+            if route is not None and (scope := self._definition_scope(route, stream_id)) is not None
         ]
+        if keyed and len(set(scopes)) > 1:
+            raise ValueError(
+                "append_many_once cannot use multiple concurrency scopes for one event source id; "
+                "pass a single explicit concurrency_scope"
+            )
+        scopes_at_tail = [await self._scope_at_tail(source_id, scope) for scope in scopes]
         return [
             sequences_pb2.EventSourceConcurrencyScope(EventSourceId=source_id, Scope=scope._to_contract())
-            for scope in _distinct_concurrency_scopes(scope for scope in scopes if scope is not None)
+            for scope in _distinct_concurrency_scopes(scopes_at_tail)
         ]
 
     def _resolve_batch(
@@ -622,7 +639,12 @@ class EventSequence:
     ) -> AppendManyResult:
         """Append several events for one event source id in a single transaction."""
         source_id = str(event_source_id)
-        if event_source is not None or event_stream is not None or any(isinstance(event, Routed) for event in events):
+        if (
+            event_source is not None
+            or event_stream is not None
+            or event_stream_id not in (None, "", _DEFAULT_STREAM_ID)
+            or any(isinstance(event, Routed) for event in events)
+        ):
             resolved = self._resolve_batch(events, event_source, event_stream, event_stream_id)
             return await self._append_many_for_event_sources(source_id, resolved, tags, concurrency_scope, occurred)
         events_to_append = []
@@ -697,7 +719,10 @@ class EventSequence:
         occurred: datetime | None = None,
         subject: str | None = None,
     ) -> AppendManyResult:
-        """Append ``(event, idempotency_key)`` pairs for one source, committing any new events as one batch."""
+        """Append ``(event, idempotency_key)`` pairs for one source, committing any new events as one batch.
+
+        Pass an explicit scope if the event routes resolve to more than one definition scope.
+        """
         # Snapshot the pairs first, so serializing an event cannot change a key after it was validated.
         pairs = [(event, key) for event, key in events]
         for _, key in pairs:
@@ -740,7 +765,7 @@ class EventSequence:
             Tags=list(request_tags),
             Causation=[_causation_contract(link) for link in current_causation()],
             CausedBy=_identity_contract(current_identity()),
-            ConcurrencyScopes=await self._batch_concurrency_scopes(source_id, resolved, concurrency_scope),
+            ConcurrencyScopes=await self._batch_concurrency_scopes(source_id, resolved, concurrency_scope, keyed=True),
         )
         result = await self._stub.AppendManyOnce(request)
         ensure_command_succeeded(result, "append events")

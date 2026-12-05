@@ -61,7 +61,7 @@ The same routing arguments work with `append_once`. After reading or observing a
 
 ## Route events within a batch
 
-Use `Routed` to override the call-level defaults for individual events. `append_many` sends the entire batch as one append; each event keeps its own source and stream. When an event selects a different source, it does not inherit the call-level stream name. With `append_many_once`, use `(Routed(event, ...), idempotency_key)` pairs for events that need overrides.
+Use `Routed` to override the call-level defaults for individual events. `append_many` sends the entire batch as one append; each event keeps its own source and stream. You can also pass a non-default `event_stream_id` without an event source definition. When an event selects a different source, it does not inherit the call-level stream name. With `append_many_once`, use `(Routed(event, ...), idempotency_key)` pairs for events that need overrides.
 
 ```python
 from cratis_chronicle import EventSourceDefinition, Routed
@@ -79,7 +79,9 @@ batch.raise_if_failed()
 
 ## Choose the concurrency scope
 
-An explicit `concurrency_scope` takes precedence. Otherwise, nonempty stream dimensions take precedence over source dimensions. The client reads the tail using only the selected dimensions and checks for matching events appended since that tail. If there is no matching event yet, the first append is not checked. When neither definition specifies dimensions, the client does not add a concurrency check.
+An explicit `concurrency_scope` takes precedence. Otherwise, nonempty stream dimensions take precedence over source dimensions. The client reads the tail using only the selected dimensions and checks for matching events appended since that tail. When selected, an unspecified stream type or ID uses `All` or `Default`, respectively. If there is no matching event yet, the first append is not checked. When neither definition specifies dimensions, the client does not add a concurrency check.
+
+`append_many_once` raises `ValueError` before reading a tail or appending if its routes require distinct scopes for the same event source ID. Pass a single explicit `concurrency_scope` if you need to append those routes in one keyed batch.
 
 ## Routing errors
 
@@ -90,4 +92,4 @@ These errors are raised before the client sends the append:
 | `InvalidEventSourceDefinitionError` | A name is empty, a source name is repeated in one registration, or a stream name is repeated within a source. |
 | `UnknownEventSourceError` | The source is not registered with this event store. |
 | `UnknownEventStreamError` | The stream is not defined on the selected source. |
-| `ConflictingEventSourceRoutingError` | A stream was given without a source, or an explicit source or stream type contradicts the definition route. The legacy defaults `Default` and `All` do not contradict a route. |
+| `ConflictingEventSourceRoutingError` | A stream name was given without a source definition, or an explicit source or stream type contradicts the definition route. The legacy defaults `Default` and `All` do not contradict a route. |

@@ -237,6 +237,30 @@ async def test_routed_append_uses_stream_dimensions(
 
 
 @pytest.mark.parametrize("method", RPCS)
+@pytest.mark.parametrize("stream_id", [None, ""])
+async def test_definition_scope_filters_by_stream_defaults(
+    kernel: tuple[EventStore, Mock], method: str, stream_id: str | None
+) -> None:
+    store, stub = kernel
+    source = EventSourceDefinition("Account", concurrency=Dimensions.EVENT_STREAM_TYPE | Dimensions.EVENT_STREAM_ID)
+    await store.event_sources.register(source)
+    await append(store.event_log, method, [MoneyDeposited(10)], event_source=source, event_stream_id=stream_id)
+
+    stub.TailSequenceNumber.assert_awaited_once_with(
+        sequences_pb2.TailSequenceNumberRequest(
+            EventStore="bank",
+            Namespace="testing",
+            EventSequenceId="event-log",
+            EventStreamType="All",
+            EventStreamId="Default",
+        )
+    )
+    assert scopes_for(request_for(stub, method), method) == [
+        sequences_pb2.ConcurrencyScope(SequenceNumber=12, EventStreamType="All", EventStreamId="Default")
+    ]
+
+
+@pytest.mark.parametrize("method", RPCS)
 async def test_explicit_scope_overrides_definition_dimensions(registered: tuple[EventStore, Mock], method: str) -> None:
     store, stub = registered
     await append(
@@ -352,8 +376,8 @@ async def test_batch_rejects_unknown_override_without_sending_any_request(
     assert stub.mock_calls == []
 
 
-@pytest.mark.parametrize("method", BATCH_METHODS)
-async def test_batch_keeps_earliest_tail_per_scope(registered: tuple[EventStore, Mock], method: str) -> None:
+async def test_append_many_keeps_earliest_tail_per_scope(registered: tuple[EventStore, Mock]) -> None:
+    method = "append_many"
     store, stub = registered
     stub.TailSequenceNumber.side_effect = [tail_response(number) for number in (15, 12, 20)]
     events = [
@@ -377,11 +401,84 @@ async def test_batch_keeps_earliest_tail_per_scope(registered: tuple[EventStore,
     ]
 
 
-@pytest.mark.parametrize("method", RPCS)
-async def test_legacy_appends_send_the_original_request(registered: tuple[EventStore, Mock], method: str) -> None:
+@pytest.mark.parametrize(
+    "other_event", [Routed(MoneyDeposited(5), event_stream="Transactions", event_stream_id="2025"), MoneyDeposited(5)]
+)
+async def test_append_many_once_rejects_distinct_scopes_before_reading_the_tail(
+    registered: tuple[EventStore, Mock], other_event: object
+) -> None:
+    store, stub = registered
+    with pytest.raises(ValueError):
+        await append(
+            store.event_log,
+            "append_many_once",
+            [Routed(MoneyDeposited(10), event_stream="Transactions", event_stream_id="2024"), other_event],
+            event_source="Account",
+        )
+
+    assert stub.mock_calls == []
+
+
+async def test_append_many_once_combines_equal_scopes(registered: tuple[EventStore, Mock]) -> None:
+    store, stub = registered
+    stub.TailSequenceNumber.side_effect = [tail_response(15), tail_response(12)]
+    method = "append_many_once"
+    await append(
+        store.event_log,
+        method,
+        [MoneyDeposited(10), Routed(MoneyDeposited(5), event_stream_id="Default")],
+        event_source="Account",
+        event_stream="Transactions",
+    )
+
+    assert scopes_for(request_for(stub, method), method) == [
+        sequences_pb2.ConcurrencyScope(
+            SequenceNumber=12, EventSourceType="Account", EventStreamType="Transactions", EventStreamId="Default"
+        )
+    ]
+
+
+async def test_append_many_once_allows_distinct_routes_with_one_explicit_scope(
+    registered: tuple[EventStore, Mock],
+) -> None:
+    store, stub = registered
+    method = "append_many_once"
+    await append(
+        store.event_log,
+        method,
+        [MoneyDeposited(10), Routed(MoneyDeposited(5), event_stream="Transactions", event_stream_id="2025")],
+        event_source="Account",
+        concurrency_scope=ConcurrencyScope(8),
+    )
+
+    assert scopes_for(request_for(stub, method), method) == [
+        sequences_pb2.ConcurrencyScope(SequenceNumber=8, EventSourceId=True)
+    ]
+    stub.TailSequenceNumber.assert_not_awaited()
+
+
+async def test_append_many_preserves_an_explicit_stream_id_without_a_definition(
+    registered: tuple[EventStore, Mock],
+) -> None:
+    store, stub = registered
+    method = "append_many"
+    await append(store.event_log, method, [MoneyDeposited(10), MoneyDeposited(5)], event_stream_id="2025")
+
+    request = request_for(stub, method)
+    assert [(entry.EventSource, entry.EventStreamId) for entry in request.Events] == [("", "2025"), ("", "2025")]
+    assert len(stub.mock_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("method", "options"),
+    [(method, {}) for method in RPCS] + [("append_many", {"event_stream_id": "Default"})],
+)
+async def test_legacy_appends_send_the_original_request(
+    registered: tuple[EventStore, Mock], method: str, options: dict[str, str]
+) -> None:
     store, stub = registered
     with correlation() as correlation_id, identity(Identity(subject="worker")):
-        await append(store.event_log, method, [MoneyDeposited(10)])
+        await append(store.event_log, method, [MoneyDeposited(10)], **options)
     request = request_for(stub, method, routed=False)
     expected: dict[str, Any] = dict(
         EventStore="bank",
