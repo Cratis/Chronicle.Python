@@ -4,6 +4,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -120,6 +121,89 @@ async def test_observer_registration_sends_the_requested_generation_delivery(is_
             )
     finally:
         await observers.stop()
+
+
+@event_type(id="book-loaned", generation=1)
+@dataclass
+class _BookLoanedV1:
+    title: str
+
+
+@event_type(id="book-loaned", generation=2)
+@dataclass
+class _BookLoanedV2:
+    title: str
+    borrower: str
+
+
+@dataclass
+class _Loans:
+    titles: list[str]
+
+
+@pytest.mark.parametrize("pinned_first", [True, False], ids=["pinned-first", "compatibility-first"])
+async def test_pinned_and_compatibility_observers_each_decode_with_their_own_generation(
+    pinned_first: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handles: dict[str, Any] = {}
+
+    async def capture(name: str, _lifecycle: Any, _open: Any, _registration: Any, handle: Any) -> None:
+        handles[name] = handle
+        await asyncio.Future()
+
+    monkeypatch.setattr("cratis_chronicle.reactors.keep_observing", capture)
+    monkeypatch.setattr("cratis_chronicle.reducers.keep_observing", capture)
+    received: list[object] = []
+
+    @reducer(_Loans, id="pinned-loans", generation_delivery=EventGenerationDelivery.PINNED)
+    class PinnedLoans:
+        def loaned(self, event: _BookLoanedV1, loans: _Loans | None) -> _Loans:
+            received.append(event)
+            return _Loans([*(loans.titles if loans else []), event.title])
+
+    @reactor(id="current-loans")
+    class CurrentLoans:
+        def loaned(self, event: _BookLoanedV2) -> None:
+            received.append(event)
+
+    connection = Mock(spec=ChronicleConnection, lifecycle=ConnectionLifecycle())
+    event_types = EventTypes(connection, "store")
+    reducers = Reducers(connection, event_types, Mock(spec=ReadModels, register=AsyncMock()), "store", "ns")
+    reactors = Reactors(connection, event_types, "store", "ns")
+    registrations = [reducers.register(PinnedLoans()), reactors.register(CurrentLoans())]
+    for registration in registrations if pinned_first else reversed(registrations):
+        await registration
+    await asyncio.sleep(0)
+
+    try:
+        assert event_types.type_for("book-loaned") is _BookLoanedV2
+
+        def appended(contract: Any, generation: int, content: str) -> Any:
+            return contract.AppendedEvent(
+                Context=contract.EventContext(
+                    EventType=contract.EventType(Id="book-loaned", Generation=generation), SequenceNumber=1
+                ),
+                Content=content,
+            )
+
+        reduced = await handles["pinned-loans"](
+            observation_reducers_pb2.ReduceOperationMessage(
+                Partition="book", Events=[appended(observation_reducers_pb2, 1, '{"title": "Dune"}')]
+            )
+        )
+        reacted = await handles["current-loans"](
+            observation_reactors_pb2.EventsToObserve(
+                Partition="book",
+                Events=[appended(observation_reactors_pb2, 2, '{"title": "Dune", "borrower": "Ann"}')],
+            )
+        )
+
+        assert reduced.Content.Value1.State == observation_reducers_pb2.Success
+        assert reacted.Content.Value1.State == observation_reactors_pb2.Success
+        assert received == [_BookLoanedV1("Dune"), _BookLoanedV2("Dune", "Ann")]
+    finally:
+        await reducers.stop()
+        await reactors.stop()
 
 
 @pytest.mark.parametrize(

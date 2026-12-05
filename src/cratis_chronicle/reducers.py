@@ -120,7 +120,11 @@ class Reducers:
         if descriptor is None:
             raise InvalidArtifactError(f"'{cls.__qualname__}' is not a reducer. Decorate it with @reducer(ReadModel)")
         handlers = discover_handlers(cls, read_model=descriptor.read_model)
-        self._event_types.remember(handler.event_class for handler in handlers.values())
+        pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
+        if not pinned:
+            # A pinned observer decodes with its own handler classes, so it must not replace the classes that
+            # compatibility observers and event sequence reads decode with.
+            self._event_types.remember(handler.event_class for handler in handlers.values())
         if descriptor.id in self._tasks:
             return
 
@@ -164,7 +168,7 @@ class Reducers:
             model = descriptor.read_model
             if message.Partitions:
                 outcomes = [
-                    await self._reduce(instance, handlers, model, p.Partition, p.InitialState, p.Events)
+                    await self._reduce(instance, handlers, model, p.Partition, p.InitialState, p.Events, pinned)
                     for p in message.Partitions
                 ]
                 result = contracts.ReducerResult(
@@ -172,7 +176,7 @@ class Reducers:
                 )
             else:
                 outcome = await self._reduce(
-                    instance, handlers, model, message.Partition, message.InitialState, message.Events
+                    instance, handlers, model, message.Partition, message.InitialState, message.Events, pinned
                 )
                 result = contracts.ReducerResult(
                     DeliveryId=message.DeliveryId,
@@ -199,6 +203,7 @@ class Reducers:
         partition: str,
         initial_state: str,
         events: Any,
+        pinned: bool,
     ) -> PartitionOutcome:
         last = NONE_OBSERVED
         try:
@@ -211,7 +216,12 @@ class Reducers:
             handler = handlers.get(context.event_type.id)
             if handler is not None:
                 try:
-                    event = deserialize_event(self._event_types, context.event_type.id, appended.Content)
+                    event = deserialize_event(
+                        self._event_types,
+                        context.event_type.id,
+                        appended.Content,
+                        event_class=handler.event_class if pinned else None,
+                    )
                     state = await invoke_handler(instance, handler, event, context, state)
                 except Exception as error:  # noqa: BLE001 - a failing handler fails its partition
                     return PartitionOutcome.failure(partition, last, error)

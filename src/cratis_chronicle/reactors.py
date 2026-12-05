@@ -122,7 +122,11 @@ class Reactors:
         cls = type(instance)
         descriptor = reactor_descriptor_of(cls) or ReactorDescriptor(cls.__name__)
         handlers = discover_handlers(cls)
-        self._event_types.remember(handler.event_class for handler in handlers.values())
+        pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
+        if not pinned:
+            # A pinned observer decodes with its own handler classes, so it must not replace the classes that
+            # compatibility observers and event sequence reads decode with.
+            self._event_types.remember(handler.event_class for handler in handlers.values())
         if descriptor.id in self._tasks:
             return
 
@@ -163,12 +167,14 @@ class Reactors:
             if message.ReplayState != contracts.REPLAY_STATE_None and not message.Events and not message.Partitions:
                 return None
             if message.Partitions:
-                outcomes = [await self._observe(instance, handlers, p.Partition, p.Events) for p in message.Partitions]
+                outcomes = [
+                    await self._observe(instance, handlers, p.Partition, p.Events, pinned) for p in message.Partitions
+                ]
                 result = contracts.ReactorResult(
                     DeliveryId=message.DeliveryId, Partitions=[_partition_result(outcome) for outcome in outcomes]
                 )
             else:
-                outcome = await self._observe(instance, handlers, message.Partition, message.Events)
+                outcome = await self._observe(instance, handlers, message.Partition, message.Events, pinned)
                 result = contracts.ReactorResult(
                     DeliveryId=message.DeliveryId,
                     Partition=outcome.partition,
@@ -186,7 +192,7 @@ class Reactors:
         )
 
     async def _observe(
-        self, instance: object, handlers: dict[str, HandlerMethod], partition: str, events: Any
+        self, instance: object, handlers: dict[str, HandlerMethod], partition: str, events: Any, pinned: bool
     ) -> PartitionOutcome:
         last = NONE_OBSERVED
         for appended in events:
@@ -194,7 +200,12 @@ class Reactors:
             handler = handlers.get(context.event_type.id)
             if handler is not None:
                 try:
-                    event = deserialize_event(self._event_types, context.event_type.id, appended.Content)
+                    event = deserialize_event(
+                        self._event_types,
+                        context.event_type.id,
+                        appended.Content,
+                        event_class=handler.event_class if pinned else None,
+                    )
                     await invoke_handler(instance, handler, event, context)
                 except Exception as error:  # noqa: BLE001 - a failing handler fails its partition
                     return PartitionOutcome.failure(partition, last, error)
