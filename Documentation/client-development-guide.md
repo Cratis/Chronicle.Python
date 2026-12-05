@@ -101,11 +101,26 @@ The client asks for page delivery, so a delivery can carry several partitions; a
 partition in the message's own fields, and both shapes are handled. The kernel drops subscriptions when it evicts a
 connection, so `observation.keep_observing` re-registers under every new connection id.
 
+## Documentation snippets
+
+The shared Chronicle documentation shows a Python tab next to every client example. Its code lives here, in
+`Documentation/client-snippets/<id>.md`, one file per snippet id the shared pages reference. A file holds one
+`python` block, or a `text` block saying the client does not support the workflow yet or that it does not apply to
+Python. When a feature lands, replace its "does not support" notes with code.
+
+```shell
+python Documentation/validate-client-snippets.py
+```
+
+The validator compiles every block, checks every `cratis_chronicle` import, and type-checks calls into the client
+with mypy. The `Client Snippet Verification` workflow runs it on every change to the snippets or the source, and
+merges to `main` trigger a documentation site build.
+
 ## Definition of done
 
 - Unit tests cover the decisions and failures the change makes; an integration test covers new kernel behavior.
 - `ruff format --check .`, `ruff check .`, `mypy src` and `pytest` pass, with and without a kernel.
-- Documentation names unsupported behavior; [Feature coverage](feature-coverage.md) is updated.
+- Documentation names unsupported behavior; [Feature coverage](feature-coverage.md) and the affected snippets are updated.
 
 ## Troubleshooting
 
