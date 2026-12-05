@@ -20,6 +20,7 @@ from typing import Any, TypeVar, cast
 import grpc
 from cratis_chronicle_contracts import clients_pb2, clients_pb2_grpc
 
+from ._compatibility import check_compatibility
 from .auth import BearerTokenPlugin
 from .connection_string import ChronicleConnectionOptions
 from .errors import ChronicleConnectionError, InsecureTransportError
@@ -110,10 +111,13 @@ class ChronicleConnection:
         *,
         root_certificates: bytes | None = None,
         keep_alive: bool = True,
+        skip_compatibility_check: bool = False,
     ) -> None:
         self.options = options
         self._root_certificates = root_certificates
         self._keep_alive = keep_alive
+        self._skip_compatibility_check = skip_compatibility_check
+        self.capabilities: frozenset[str] | None = None
         self._channel: grpc.aio.Channel | None = None
         self._stubs: dict[Callable[[grpc.aio.Channel], Any], Any] = {}
         self.lifecycle = ConnectionLifecycle()
@@ -133,7 +137,7 @@ class ChronicleConnection:
         return cast(S, self._stubs[stub_type])
 
     async def open(self, *, timeout: float = 30.0) -> None:
-        """Dial the kernel, verify the credentials and establish the keep-alive session."""
+        """Dial the kernel, verify credentials and compatibility, and establish the keep-alive session."""
         options = self.options
         if not options.tls:
             raise InsecureTransportError(
@@ -163,12 +167,13 @@ class ChronicleConnection:
             ],
         )
 
-        if not self._keep_alive:
-            self.lifecycle.mark_connected(str(uuid.uuid4()))
-            return
-        self._session = asyncio.create_task(self._run_sessions(), name="chronicle-keep-alive")
         try:
-            await asyncio.wait_for(self.lifecycle.wait_connected(), timeout)
+            session_timeout = await self._preflight(timeout)
+            if not self._keep_alive:
+                self.lifecycle.mark_connected(str(uuid.uuid4()))
+                return
+            self._session = asyncio.create_task(self._run_sessions(), name="chronicle-keep-alive")
+            await asyncio.wait_for(self.lifecycle.wait_connected(), session_timeout)
         except asyncio.TimeoutError:
             await self.close()
             raise ChronicleConnectionError(
@@ -177,6 +182,26 @@ class ChronicleConnection:
         except BaseException:
             await self.close()
             raise
+
+    async def _preflight(self, timeout: float) -> float:
+        if self._skip_compatibility_check:
+            return timeout
+        started = time.monotonic()
+        try:
+            self.capabilities = await asyncio.wait_for(
+                check_compatibility(
+                    self.stub(clients_pb2_grpc.ConnectionServiceStub),
+                    endpoint=self._authority(),
+                    client_type=CLIENT_TYPE,
+                    client_version=_client_version(),
+                ),
+                timeout,
+            )
+        except asyncio.TimeoutError:
+            raise ChronicleConnectionError(
+                f"Compatibility check with the kernel at {self._authority()} timed out within {timeout}s"
+            ) from None
+        return timeout - (time.monotonic() - started)
 
     async def close(self) -> None:
         """Stop the keep-alive session and close the channel."""
@@ -188,6 +213,7 @@ class ChronicleConnection:
                 pass
             self._session = None
         self.lifecycle.mark_disconnected()
+        self.capabilities = None
         if self.token_provider is not None:
             await self.token_provider.aclose()
             self.token_provider = None
