@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import IntEnum
 from typing import Any, Protocol
 
 from cratis_chronicle_contracts import sequences_pb2, sequences_pb2_grpc
@@ -40,12 +41,15 @@ __all__ = [
     "EVENT_LOG",
     "AppendFailedError",
     "AppendManyResult",
+    "AppendOutcome",
     "AppendResult",
     "ConcurrencyScope",
     "ConcurrencyViolation",
     "ConstraintViolation",
     "EventSequence",
     "EventSequenceNumber",
+    "IdempotencyConflictReason",
+    "IdempotencyKeyConflict",
 ]
 
 EVENT_LOG = "event-log"
@@ -113,6 +117,39 @@ class ConcurrencyViolation:
     actual_sequence_number: int
 
 
+class AppendOutcome(IntEnum):
+    """Whether an append committed a new event or settled a key that was already used.
+
+    ``UNKNOWN`` is an outcome this client does not recognize, reported by a newer kernel. The event may have been
+    committed; the sequence number is still reported.
+    """
+
+    UNKNOWN = -1
+    COMMITTED = 0
+    ALREADY_APPENDED = 1
+    ALREADY_APPENDED_AFTER_ERASURE = 2
+
+
+class IdempotencyConflictReason(IntEnum):
+    """Why the stored event did not match the requested keyed append."""
+
+    CONTENT = 0
+    GENERATION = 1
+    UNVERIFIABLE = 2
+
+
+@dataclass(frozen=True, slots=True)
+class IdempotencyKeyConflict:
+    """Details of a key the kernel refused because it already identifies a different event."""
+
+    key: str
+    existing_sequence_number: int
+    stored_event_type_id: str
+    stored_event_type_generation: int
+    requested_generation: int
+    reason: IdempotencyConflictReason
+
+
 @dataclass(frozen=True, slots=True)
 class AppendResult:
     """The outcome of appending one event."""
@@ -122,11 +159,15 @@ class AppendResult:
     constraint_violations: tuple[ConstraintViolation, ...] = ()
     concurrency_violations: tuple[ConcurrencyViolation, ...] = ()
     errors: tuple[str, ...] = ()
+    outcome: AppendOutcome = AppendOutcome.COMMITTED
+    idempotency_conflicts: tuple[IdempotencyKeyConflict, ...] = ()
 
     @property
     def is_success(self) -> bool:
-        """Whether the event was appended."""
-        return not (self.constraint_violations or self.concurrency_violations or self.errors)
+        """Whether the append succeeded, including when the event was already appended."""
+        return not any(
+            (self.constraint_violations, self.concurrency_violations, self.errors, self.idempotency_conflicts)
+        )
 
     def raise_if_failed(self) -> AppendResult:
         """Raise :class:`AppendFailedError` unless the append succeeded; returns ``self`` for chaining."""
@@ -144,11 +185,16 @@ class AppendManyResult:
     constraint_violations: tuple[ConstraintViolation, ...] = ()
     concurrency_violations: tuple[ConcurrencyViolation, ...] = ()
     errors: tuple[str, ...] = ()
+    outcomes: tuple[AppendOutcome, ...] = ()
+    """Outcomes in request order for a keyed batch; empty for an unkeyed batch."""
+    idempotency_conflicts: tuple[IdempotencyKeyConflict, ...] = ()
 
     @property
     def is_success(self) -> bool:
-        """Whether every event was appended."""
-        return not (self.constraint_violations or self.concurrency_violations or self.errors)
+        """Whether the append succeeded, including events that were already appended."""
+        return not any(
+            (self.constraint_violations, self.concurrency_violations, self.errors, self.idempotency_conflicts)
+        )
 
     def raise_if_failed(self) -> AppendManyResult:
         """Raise :class:`AppendFailedError` unless the append succeeded; returns ``self`` for chaining."""
@@ -158,7 +204,7 @@ class AppendManyResult:
 
 
 class AppendFailedError(ChronicleError):
-    """An append was refused by a constraint, a concurrency check or an error."""
+    """An append was refused by a constraint, a concurrency check, a key conflict or an error."""
 
     def __init__(self, result: AppendResult | AppendManyResult) -> None:
         self.result = result
@@ -169,6 +215,8 @@ class AppendFailedError(ChronicleError):
             for violation in result.concurrency_violations
         ]
         reasons += list(result.errors)
+        if not reasons and result.idempotency_conflicts:
+            reasons.append("idempotency key conflict")
         super().__init__(f"The append failed: {'; '.join(reasons)}")
 
 
@@ -257,6 +305,53 @@ def _concurrency_violation(violation: Any) -> ConcurrencyViolation:
     )
 
 
+def _append_outcome(value: int) -> AppendOutcome:
+    try:
+        return AppendOutcome(value)
+    except ValueError:
+        return AppendOutcome.UNKNOWN
+
+
+def _validate_idempotency_key(key: str) -> None:
+    if not key or not key.strip():
+        raise ValueError("An idempotency key must not be empty or blank")
+
+
+def _idempotency_conflicts(conflicts: Iterable[Any]) -> tuple[IdempotencyKeyConflict, ...]:
+    return tuple(
+        IdempotencyKeyConflict(
+            key=conflict.Key,
+            existing_sequence_number=conflict.ExistingSequenceNumber,
+            stored_event_type_id=conflict.StoredEventTypeId,
+            stored_event_type_generation=conflict.StoredEventTypeGeneration,
+            requested_generation=conflict.RequestedGeneration,
+            reason=(
+                IdempotencyConflictReason(conflict.Reason)
+                if conflict.Reason in (IdempotencyConflictReason.CONTENT, IdempotencyConflictReason.GENERATION)
+                else IdempotencyConflictReason.UNVERIFIABLE
+            ),
+        )
+        for conflict in conflicts
+    )
+
+
+def _append_many_result(
+    response: Any,
+    *,
+    outcomes: tuple[AppendOutcome, ...] = (),
+    idempotency_conflicts: tuple[IdempotencyKeyConflict, ...] = (),
+) -> AppendManyResult:
+    return AppendManyResult(
+        correlation_id=from_bcl_guid(response.CorrelationId),
+        sequence_numbers=tuple(response.SequenceNumbers),
+        constraint_violations=_constraint_violations(response.ConstraintViolations),
+        concurrency_violations=tuple(_concurrency_violation(v) for v in response.ConcurrencyViolations),
+        errors=tuple(response.Errors),
+        outcomes=outcomes,
+        idempotency_conflicts=idempotency_conflicts,
+    )
+
+
 class EventSequence:
     """An event sequence in one event store and namespace. :attr:`EventStore.event_log` is the most used one."""
 
@@ -299,15 +394,71 @@ class EventSequence:
         Returns the :class:`AppendResult`; a refused append is reported in the result, not raised. Call
         :meth:`AppendResult.raise_if_failed` to turn a refusal into an exception.
         """
+        return await self._append(
+            event_source_id,
+            event,
+            event_source_type=event_source_type,
+            event_stream_type=event_stream_type,
+            event_stream_id=event_stream_id,
+            tags=tags,
+            concurrency_scope=concurrency_scope,
+            occurred=occurred,
+            subject=subject,
+        )
+
+    async def append_once(
+        self,
+        event_source_id: str | uuid.UUID,
+        event: object,
+        idempotency_key: str,
+        *,
+        event_source_type: str | None = None,
+        event_stream_type: str | None = None,
+        event_stream_id: str | None = None,
+        tags: Sequence[str] = (),
+        concurrency_scope: ConcurrencyScope | None = None,
+        occurred: datetime | None = None,
+        subject: str | None = None,
+    ) -> AppendResult:
+        """Append one event or return the existing sequence number when the same key already settled it."""
+        _validate_idempotency_key(idempotency_key)
+        return await self._append(
+            event_source_id,
+            event,
+            event_source_type=event_source_type,
+            event_stream_type=event_stream_type,
+            event_stream_id=event_stream_id,
+            tags=tags,
+            concurrency_scope=concurrency_scope,
+            occurred=occurred,
+            subject=subject,
+            idempotency_key=idempotency_key,
+        )
+
+    async def _append(
+        self,
+        event_source_id: str | uuid.UUID,
+        event: object,
+        *,
+        event_source_type: str | None,
+        event_stream_type: str | None,
+        event_stream_id: str | None,
+        tags: Sequence[str],
+        concurrency_scope: ConcurrencyScope | None,
+        occurred: datetime | None,
+        subject: str | None,
+        idempotency_key: str | None = None,
+    ) -> AppendResult:
         source_id = str(event_source_id)
-        request = sequences_pb2.AppendRequest(
+        request_type = sequences_pb2.AppendRequest if idempotency_key is None else sequences_pb2.AppendOnceRequest
+        request = request_type(
             EventStore=self._event_store,
             Namespace=self._namespace,
             EventSequenceId=self.id,
             EventSourceId=source_id,
-            EventSourceType=event_source_type or "",
-            EventStreamType=event_stream_type or "",
-            EventStreamId=event_stream_id or "",
+            EventSourceType=event_source_type,
+            EventStreamType=event_stream_type,
+            EventStreamId=event_stream_id,
             EventType=_event_type_contract(event_type_of(event)),
             Content=to_json(event),
             CorrelationId=to_bcl_guid(current_correlation_id()),
@@ -319,16 +470,27 @@ class EventSequence:
         )
         if occurred is not None:
             request.Occurred.Value = format_datetime(occurred)
-        result = await self._stub.Append(request)
+        if idempotency_key is None:
+            result = await self._stub.Append(request)
+        else:
+            request.IdempotencyKey = idempotency_key
+            result = await self._stub.AppendOnce(request)
         ensure_command_succeeded(result, "append an event")
         response = result.Response
         violation = response.ConcurrencyViolation
+        outcome = AppendOutcome.COMMITTED
+        conflicts: tuple[IdempotencyKeyConflict, ...] = ()
+        if idempotency_key is not None:
+            outcome = _append_outcome(response.Outcome)
+            conflicts = _idempotency_conflicts(response.IdempotencyConflicts)
         return AppendResult(
             correlation_id=from_bcl_guid(response.CorrelationId),
             sequence_number=response.SequenceNumber,
             constraint_violations=_constraint_violations(response.ConstraintViolations),
             concurrency_violations=(_concurrency_violation(violation),) if response.HasConcurrencyViolations else (),
             errors=tuple(response.Errors),
+            outcome=outcome,
+            idempotency_conflicts=conflicts,
         )
 
     async def append_many(
@@ -363,13 +525,71 @@ class EventSequence:
             request.Occurred.Value = format_datetime(occurred)
         result = await self._stub.AppendMany(request)
         ensure_command_succeeded(result, "append events")
+        return _append_many_result(result.Response)
+
+    async def append_many_once(
+        self,
+        event_source_id: str | uuid.UUID,
+        events: Sequence[tuple[object, str]],
+        *,
+        event_source_type: str | None = None,
+        event_stream_type: str | None = None,
+        event_stream_id: str | None = None,
+        tags: Sequence[str] = (),
+        concurrency_scope: ConcurrencyScope | None = None,
+        occurred: datetime | None = None,
+        subject: str | None = None,
+    ) -> AppendManyResult:
+        """Append ``(event, idempotency_key)`` pairs for one source, committing any new events as one batch."""
+        # Snapshot the pairs first, so serializing an event cannot change a key after it was validated.
+        pairs = [(event, key) for event, key in events]
+        for _, key in pairs:
+            _validate_idempotency_key(key)
+        source_id = str(event_source_id)
+        occurred_contract = (
+            sequences_pb2.SerializableDateTimeOffset(Value=format_datetime(occurred)) if occurred is not None else None
+        )
+        request = sequences_pb2.AppendManyOnceRequest(
+            EventStore=self._event_store,
+            Namespace=self._namespace,
+            EventSequenceId=self.id,
+            Events=[
+                sequences_pb2.KeyedEventForEventSourceId(
+                    Event=sequences_pb2.EventForEventSourceId(
+                        EventSourceId=source_id,
+                        EventSourceType=event_source_type,
+                        EventStreamType=event_stream_type,
+                        EventStreamId=event_stream_id,
+                        EventType=_event_type_contract(event_type_of(event)),
+                        Content=to_json(event),
+                        Occurred=occurred_contract,
+                        Subject=subject or source_id,
+                    ),
+                    IdempotencyKey=key,
+                )
+                for event, key in pairs
+            ],
+            CorrelationId=to_bcl_guid(current_correlation_id()),
+            Tags=list(tags),
+            Causation=[_causation_contract(link) for link in current_causation()],
+            CausedBy=_identity_contract(current_identity()),
+            ConcurrencyScopes=(
+                [
+                    sequences_pb2.EventSourceConcurrencyScope(
+                        EventSourceId=source_id, Scope=concurrency_scope._to_contract()
+                    )
+                ]
+                if concurrency_scope
+                else []
+            ),
+        )
+        result = await self._stub.AppendManyOnce(request)
+        ensure_command_succeeded(result, "append events")
         response = result.Response
-        return AppendManyResult(
-            correlation_id=from_bcl_guid(response.CorrelationId),
-            sequence_numbers=tuple(response.SequenceNumbers),
-            constraint_violations=_constraint_violations(response.ConstraintViolations),
-            concurrency_violations=tuple(_concurrency_violation(v) for v in response.ConcurrencyViolations),
-            errors=tuple(response.Errors),
+        return _append_many_result(
+            response,
+            outcomes=tuple(_append_outcome(outcome) for outcome in response.Outcomes),
+            idempotency_conflicts=_idempotency_conflicts(response.IdempotencyConflicts),
         )
 
     async def get_for_event_source_id(
