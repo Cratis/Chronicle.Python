@@ -36,7 +36,7 @@ class EventStore:
         self._connection = connection
         self.event_types = EventTypes(connection, name)
         self.event_sources = EventSources(connection, name)
-        self.read_models = ReadModels(connection, name, namespace)
+        self.read_models = ReadModels(connection, name, namespace, event_types=self.event_types)
         self.reactors = Reactors(connection, self.event_types, name, namespace)
         self.reducers = Reducers(connection, self.event_types, self.read_models, name, namespace)
         self.projections = Projections(connection, self.read_models, name, registrant)
