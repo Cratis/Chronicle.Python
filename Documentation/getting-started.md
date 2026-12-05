@@ -94,6 +94,33 @@ An append that breaks a constraint or a concurrency scope is reported on the res
 check `result.is_success`, inspect `constraint_violations` and `concurrency_violations`, or call
 `raise_if_failed()`. `append_many` appends several events for one event source atomically.
 
+### Retrying an append safely
+
+Use `append_once` when you might retry an append without knowing whether it reached Chronicle. Choose a nonblank
+key for the operation once, then reuse it with the same event and event source on every retry. Keys must be unique
+within an event sequence in an event store namespace. Chronicle retains keys to recognize retries, so keep personal
+data out of them.
+
+```python
+from cratis_chronicle import AppendOutcome
+
+operation_id = str(uuid.uuid4())  # Generate once, not on retry.
+result = await store.event_log.append_once(book_id, BookBorrowed("ada"), idempotency_key=operation_id)
+result.raise_if_failed()
+if result.outcome is AppendOutcome.ALREADY_APPENDED:
+    print("Already recorded at", result.sequence_number)
+```
+
+`COMMITTED` means the call wrote a new event. `ALREADY_APPENDED` returns the original sequence number without
+writing another event. `ALREADY_APPENDED_AFTER_ERASURE` is also a successful retry, but it does not restore
+erased data. If Chronicle rejects a key because it already identifies a different event, inspect
+`result.idempotency_conflicts` for the existing sequence number and the reason for the refusal.
+
+For one event source with several events, pass `(event, idempotency_key)` pairs to `append_many_once`.
+The result's `outcomes` and `sequence_numbers` are in input order on success. A retry can return existing
+sequence numbers for some keys and commit the remaining events in one batch. Both methods require a kernel that
+supports keyed appends; older kernels reject the calls rather than appending without the keys.
+
 ### Optimistic concurrency
 
 ```python
