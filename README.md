@@ -60,7 +60,7 @@ every feature against a local kernel.
 | `cratis-chronicle` on PyPI | Not published. Add it from GitHub, as in [Add it to your project](#add-it-to-your-project) |
 | Generated contracts (`cratis-chronicle-contracts`) | Not on PyPI. Installed from [`Source/Clients/Python`](https://github.com/Cratis/Chronicle/tree/main/Source/Clients/Python) in the Chronicle repository, which generates the gRPC stubs as it builds |
 | Python versions | 3.10 or newer; CI runs 3.10, 3.11, 3.12, 3.13, and 3.14 |
-| Shared Chronicle documentation (language tabs) | Not integrated. Tracked by [Python examples in shared Chronicle documentation](https://github.com/Cratis/Chronicle.Python/issues/5) |
+| Shared Chronicle documentation (language tabs) | Integrated. Python snippets live in [`Documentation/client-snippets`](Documentation/client-snippets) and are checked by `Documentation/validate-client-snippets.py` |
 
 Questions: ask the Cratis team and other developers on the [Cratis Discord](https://discord.gg/kt4AMpV8WV).
 
