@@ -113,7 +113,8 @@ if result.outcome is AppendOutcome.ALREADY_APPENDED:
 
 `COMMITTED` means the call wrote a new event. `ALREADY_APPENDED` returns the original sequence number without
 writing another event. `ALREADY_APPENDED_AFTER_ERASURE` is also a successful retry, but it does not restore
-erased data. If Chronicle rejects a key because it already identifies a different event, inspect
+erased data. `UNKNOWN` is an outcome from a newer kernel that this client does not recognize; the event may have
+been written, and the sequence number is still reported. If Chronicle rejects a key because it already identifies a different event, inspect
 `result.idempotency_conflicts` for the existing sequence number and the reason for the refusal.
 
 For one event source with several events, pass `(event, idempotency_key)` pairs to `append_many_once`.

@@ -218,3 +218,57 @@ async def test_an_empty_or_blank_key_is_rejected_before_the_rpc(
         else:
             await log.append_once("item", UnitsReserved(2), key)
     assert not stub.single_requests and not stub.batch_requests
+
+
+async def test_an_unrecognized_outcome_keeps_the_sequence_number_of_a_single_keyed_append(
+    sequences: tuple[EventSequence, _RecordingSequences],
+) -> None:
+    log, stub = sequences
+    stub.single_response = sequences_pb2.AppendOnceResponse(SequenceNumber=7, Outcome=99, IsSuccess=True)  # type: ignore[arg-type]
+
+    result = await log.append_once("item", UnitsReserved(2), "first")
+
+    assert result.outcome is AppendOutcome.UNKNOWN
+    assert result.sequence_number == 7
+    assert result.is_success
+
+
+async def test_an_unrecognized_outcome_in_a_batch_keeps_every_outcome_and_sequence_number(
+    sequences: tuple[EventSequence, _RecordingSequences],
+) -> None:
+    log, stub = sequences
+    stub.batch_response = sequences_pb2.AppendManyOnceResponse(
+        SequenceNumbers=[7, 8, 3],
+        Outcomes=[sequences_pb2.Committed, 99, sequences_pb2.AlreadyAppended],  # type: ignore[list-item]
+        IsSuccess=True,
+    )
+
+    result = await log.append_many_once(
+        "item", [(UnitsReserved(2), "a"), (UnitsReserved(5), "b"), (UnitsReserved(7), "c")]
+    )
+
+    assert result.sequence_numbers == (7, 8, 3)
+    assert result.outcomes == (AppendOutcome.COMMITTED, AppendOutcome.UNKNOWN, AppendOutcome.ALREADY_APPENDED)
+
+
+async def test_a_batch_sends_the_keys_it_validated_even_when_serializing_an_event_changes_the_list(
+    sequences: tuple[EventSequence, _RecordingSequences],
+) -> None:
+    log, stub = sequences
+    events: list[tuple[object, str]] = []
+
+    @event_type(id="units-counted")
+    class UnitsCounted:
+        unit_count: int
+
+        def __getattribute__(self, name: str) -> Any:
+            if name == "unit_count":
+                events[1] = (events[1][0], "")
+                return 2
+            return object.__getattribute__(self, name)
+
+    events.extend([(UnitsCounted(), "first"), (UnitsReserved(5), "second")])
+
+    await log.append_many_once("item", events)
+
+    assert [keyed.IdempotencyKey for keyed in stub.batch_requests[0].Events] == ["first", "second"]

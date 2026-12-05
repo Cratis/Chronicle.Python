@@ -118,8 +118,13 @@ class ConcurrencyViolation:
 
 
 class AppendOutcome(IntEnum):
-    """Whether an append committed a new event or settled a key that was already used."""
+    """Whether an append committed a new event or settled a key that was already used.
 
+    ``UNKNOWN`` is an outcome this client does not recognize, reported by a newer kernel. The event may have been
+    committed; the sequence number is still reported.
+    """
+
+    UNKNOWN = -1
     COMMITTED = 0
     ALREADY_APPENDED = 1
     ALREADY_APPENDED_AFTER_ERASURE = 2
@@ -300,6 +305,13 @@ def _concurrency_violation(violation: Any) -> ConcurrencyViolation:
     )
 
 
+def _append_outcome(value: int) -> AppendOutcome:
+    try:
+        return AppendOutcome(value)
+    except ValueError:
+        return AppendOutcome.UNKNOWN
+
+
 def _validate_idempotency_key(key: str) -> None:
     if not key or not key.strip():
         raise ValueError("An idempotency key must not be empty or blank")
@@ -469,7 +481,7 @@ class EventSequence:
         outcome = AppendOutcome.COMMITTED
         conflicts: tuple[IdempotencyKeyConflict, ...] = ()
         if idempotency_key is not None:
-            outcome = AppendOutcome(response.Outcome)
+            outcome = _append_outcome(response.Outcome)
             conflicts = _idempotency_conflicts(response.IdempotencyConflicts)
         return AppendResult(
             correlation_id=from_bcl_guid(response.CorrelationId),
@@ -529,7 +541,9 @@ class EventSequence:
         subject: str | None = None,
     ) -> AppendManyResult:
         """Append ``(event, idempotency_key)`` pairs for one source, committing any new events as one batch."""
-        for _, key in events:
+        # Snapshot the pairs first, so serializing an event cannot change a key after it was validated.
+        pairs = [(event, key) for event, key in events]
+        for _, key in pairs:
             _validate_idempotency_key(key)
         source_id = str(event_source_id)
         occurred_contract = (
@@ -553,7 +567,7 @@ class EventSequence:
                     ),
                     IdempotencyKey=key,
                 )
-                for event, key in events
+                for event, key in pairs
             ],
             CorrelationId=to_bcl_guid(current_correlation_id()),
             Tags=list(tags),
@@ -574,7 +588,7 @@ class EventSequence:
         response = result.Response
         return _append_many_result(
             response,
-            outcomes=tuple(AppendOutcome(outcome) for outcome in response.Outcomes),
+            outcomes=tuple(_append_outcome(outcome) for outcome in response.Outcomes),
             idempotency_conflicts=_idempotency_conflicts(response.IdempotencyConflicts),
         )
 
