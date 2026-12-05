@@ -216,6 +216,17 @@ class BookLoansReducer:
 Methods can be `async`, and can take an `EventContext` as their last parameter. Read the result with
 `await store.read_models.get_instance_by_key(BookLoans, str(book_id))`.
 
+### Passive read models
+
+To build `BookLoans` only when it is requested, add `@read_model(passive=True)` above `@dataclass` on the model.
+Import `read_model` from `cratis_chronicle` and keep `@reducer(BookLoans)` on the reducer. The reducer stops receiving
+background events and Chronicle does not store the model. Each `get_instance_by_key` call fetches the events for that
+key from the reducer's event sequence and runs the reducer in Python. The result is `None` if no state remains.
+
+Passive reducer reads support keys only, not collections, snapshots, or pinned event generations. Use
+`@reducer(BookLoans, active=False)` without a passive model to disable background delivery without enabling on-demand
+reads.
+
 ### Read model collections and snapshots
 
 Use `get_all_instances(BookLoans)` to retrieve the entire collection. Use `get_instances(BookLoans, skip=0, take=25)`

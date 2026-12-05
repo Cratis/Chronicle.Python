@@ -14,7 +14,7 @@ A reducer method takes an event, the read model so far (``None`` for the first e
         def borrowed(self, event: BookBorrowed, current: Book | None, context: EventContext) -> Book | None:
             return dataclasses.replace(current, borrowed=True) if current else None
 
-The kernel stores what reducers return in the read model's sink, keyed by event source id.
+The kernel stores what active reducers return in the read model's sink, keyed by event source id.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, TypeVar, cast
 
 from cratis_chronicle_contracts import observation_reducers_pb2 as contracts
@@ -30,7 +31,7 @@ from cratis_chronicle_contracts import observation_reducers_pb2_grpc
 
 from .connection import ChronicleConnection
 from .errors import InvalidArtifactError
-from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
+from .event_sequences import EVENT_LOG, EventSequence, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
 from .events import EventGenerationDelivery, event_type_of
 from .observation import (
@@ -72,7 +73,7 @@ def reducer(
     active: bool = True,
     generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY,
 ) -> Callable[[C], C]:
-    """Declare a class as the reducer of ``read_model``. The id defaults to the class name."""
+    """Declare a class as the reducer of ``read_model``. Use ``active=False`` to disable background delivery."""
     if not isinstance(read_model, type):
         raise InvalidArtifactError("@reducer takes the read model class: @reducer(MyReadModel)")
 
@@ -115,13 +116,17 @@ class Reducers:
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
     async def register(self, instance: object) -> None:
-        """Register a reducer instance's read model and start observing for it."""
+        """Register the reducer and its read model. Only active reducers receive background deliveries."""
         cls = type(instance)
         descriptor = reducer_descriptor_of(cls)
         if descriptor is None:
             raise InvalidArtifactError(f"'{cls.__qualname__}' is not a reducer. Decorate it with @reducer(ReadModel)")
-        handlers = discover_handlers(cls, read_model=descriptor.read_model)
+        model = descriptor.read_model
+        read_model = read_model_descriptor_of(model)
+        handlers = discover_handlers(cls, read_model=model)
         pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
+        if read_model.passive and pinned:
+            raise InvalidArtifactError("Passive reducers cannot pin event generations when replaying events by key")
         event_classes = (handler.event_class for handler in handlers.values())
         if pinned:
             # A pinned observer decodes with its own handler classes. They only fill in for event types nothing else
@@ -132,14 +137,12 @@ class Reducers:
         if descriptor.id in self._tasks:
             return
 
-        await self._read_models.register(
-            descriptor.read_model, observer_type=ReadModelObserverType.REDUCER, observer_id=descriptor.id
-        )
+        await self._read_models.register(model, observer_type=ReadModelObserverType.REDUCER, observer_id=descriptor.id)
         definition = contracts.ReducerDefinition(
             ReducerId=descriptor.id,
             EventSequenceId=descriptor.event_sequence_id,
-            ReadModel=read_model_descriptor_of(descriptor.read_model).id,
-            IsActive=descriptor.active,
+            ReadModel=read_model.id,
+            IsActive=descriptor.active and not read_model.passive,
             Tags=_tags_of(cls),
             GenerationDelivery=cast(contracts.EventGenerationDelivery, descriptor.generation_delivery),
             EventTypes=[
@@ -170,7 +173,6 @@ class Reducers:
         async def handle(message: contracts.ReduceOperationMessage) -> contracts.ReducerMessage | None:
             if message.ReplayState != contracts.REPLAY_STATE_None and not message.Events and not message.Partitions:
                 return None
-            model = descriptor.read_model
             if message.Partitions:
                 outcomes = [
                     await self._reduce(instance, handlers, model, p.Partition, p.InitialState, p.Events, pinned)
@@ -199,6 +201,11 @@ class Reducers:
             keep_observing(descriptor.id, self._connection.lifecycle, stub.Observe, registration_for, handle),
             name=f"chronicle-reducer-{descriptor.id}",
         )
+        if read_model.passive:
+            sequence = EventSequence(
+                self._connection, self._event_types, self._event_store, self._namespace, descriptor.event_sequence_id
+            )
+            self._read_models._set_passive_reader(model, partial(_reduce_by_key, instance, handlers, sequence))
 
     async def _reduce(
         self,
@@ -239,6 +246,20 @@ class Reducers:
             task.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
         self._tasks.clear()
+
+
+async def _reduce_by_key(
+    instance: object, handlers: dict[str, HandlerMethod], sequence: EventSequence, key: str
+) -> object | None:
+    events = await sequence.get_for_event_source_id(
+        key, event_types=(handler.event_class for handler in handlers.values())
+    )
+    state: object | None = None
+    for event in sorted(events, key=lambda event: event.context.sequence_number):
+        handler = handlers.get(event.context.event_type.id)
+        if handler is not None:
+            state = await invoke_handler(instance, handler, event.content, event.context, state)
+    return state
 
 
 def _partition_result(outcome: PartitionOutcome) -> contracts.PartitionResult:
