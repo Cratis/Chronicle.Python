@@ -24,15 +24,21 @@ class EventTypes:
         self._connection = connection
         self._event_store = event_store
         self._by_id: dict[str, type] = {}
+        self._fallback_by_id: dict[str, type] = {}
 
     def type_for(self, event_type_id: str) -> type | None:
         """The class registered for an event type id, if any."""
-        return self._by_id.get(event_type_id)
+        return self._by_id.get(event_type_id) or self._fallback_by_id.get(event_type_id)
 
     def remember(self, classes: Iterable[type]) -> None:
         """Know ``classes`` for deserialization without registering them with the kernel."""
         for cls in classes:
             self._by_id[event_type_of(cls).id] = cls
+
+    def remember_as_fallback(self, classes: Iterable[type]) -> None:
+        """Know ``classes`` for deserialization only where no registered or remembered class exists for their id."""
+        for cls in classes:
+            self._fallback_by_id.setdefault(event_type_of(cls).id, cls)
 
     async def register(self, *classes: type) -> None:
         """Register event classes, with the JSON schema of each, with the kernel."""
