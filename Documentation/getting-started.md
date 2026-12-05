@@ -94,6 +94,47 @@ An append that breaks a constraint or a concurrency scope is reported on the res
 check `result.is_success`, inspect `constraint_violations` and `concurrency_violations`, or call
 `raise_if_failed()`. `append_many` appends several events for one event source atomically.
 
+### Static event tags
+
+Use `@tag` to label every occurrence of an event type without repeating the label at each append. Pass `tags=`
+for labels that apply only to a particular append:
+
+```python
+from dataclasses import dataclass
+
+from cratis_chronicle import event_type, tag
+
+
+@tag("library", "loans")
+@event_type
+@dataclass
+class LoanStarted:
+    borrower: str
+
+
+result = await store.event_log.append(book_id, LoanStarted("reader"), tags=("imported",))
+result.raise_if_failed()
+```
+
+All four append methods combine static and per-call tags, with static tags first and duplicates removed when
+static tags are present. A batch includes static tags from every event type in the batch. When reading back an
+event, find its tags in `event.context.tags`.
+
+### Named event tags
+
+Use `NamedTag` when a tag needs both a name and a value, such as the channel where a loan started:
+
+```python
+from cratis_chronicle import NamedTag
+
+result = await store.event_log.append(book_id, LoanStarted("reader"), named_tags=[NamedTag("channel", "desk")])
+result.raise_if_failed()
+```
+
+All four append methods accept `named_tags=` alongside plain `tags=`. In a batch, the named tags apply to every
+event. Names must not be blank, and values may be empty strings. Both are case-sensitive and preserved as written;
+repeated name/value pairs are included only once. Read them back from `event.context.named_tags`.
+
 ### Retrying an append safely
 
 Use `append_once` when you might retry an append without knowing whether it reached Chronicle. Choose a nonblank
@@ -175,6 +216,13 @@ class BookLoansReducer:
 Methods can be `async`, and can take an `EventContext` as their last parameter. Read the result with
 `await store.read_models.get_instance_by_key(BookLoans, str(book_id))`.
 
+### Pinned generation delivery for reducers
+
+If a reducer's handlers were written against an older event generation, use
+`@reducer(BookLoans, generation_delivery=EventGenerationDelivery.PINNED)`. Import `EventGenerationDelivery` from
+`cratis_chronicle`. The kernel delivers content in the generation declared by each handler's event type. Leave the
+option unset to keep the default, `EventGenerationDelivery.COMPATIBILITY`, and preserve the existing behavior.
+
 ## Projections
 
 A projection declares how events map onto a read model; the kernel runs it, so it keeps working while your process
@@ -208,9 +256,10 @@ event sources, and `children` for collections.
 A reactor runs side effects as events are appended:
 
 ```python
-from cratis_chronicle import EventContext, reactor
+from cratis_chronicle import EventContext, reactor, tag
 
 
+@tag("loans", "notifications")
 @reactor
 class LoanNotifications:
     async def borrowed(self, event: BookBorrowed, context: EventContext) -> None:
@@ -219,6 +268,19 @@ class LoanNotifications:
 
 A method that raises fails only its event source's partition; the kernel retries it later while other event sources
 keep flowing.
+
+Here `@tag` labels the reactor definition; it doesn't filter which events the reactor receives. You can also tag a
+reducer or declarative projection class to label its definition.
+
+### Pinned generation delivery for reactors
+
+If a reactor still expects an older event generation, use `@reactor(generation_delivery=EventGenerationDelivery.PINNED)`.
+Import `EventGenerationDelivery` from `cratis_chronicle`. The kernel delivers content in the generation declared by
+the handler's event type, and `context.event_type.generation` reports that generation. Leave the option unset to keep
+`EventGenerationDelivery.COMPATIBILITY` and preserve the existing delivery behavior.
+
+`context.appended_generation` reports the original generation, which can differ from the delivered generation. It is
+`None` when the kernel did not record it or when the service does not report it, as with event-log reads.
 
 ## Observer operations
 

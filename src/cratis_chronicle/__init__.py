@@ -54,7 +54,7 @@ from .event_sequences import (
     IdempotencyKeyConflict,
 )
 from .event_store import DEFAULT_NAMESPACE, EventStore
-from .events import AppendedEvent, Causation, EventContext, EventType, Identity, event_type
+from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
 from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
 from .observers import (
     FailedPartition,
@@ -71,6 +71,7 @@ from .projections import ProjectionBuilder, ProjectionRegistrationError, project
 from .reactors import reactor
 from .read_models import read_model
 from .reducers import reducer
+from .tags import NamedTag, tag
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
 from .token_provider import DEFAULT_TOKEN_LIFETIME_SECONDS, OAuthTokenProvider
 
@@ -117,6 +118,7 @@ __all__ = [
     "ConstraintBuilder",
     "ConstraintViolation",
     "EventContext",
+    "EventGenerationDelivery",
     "EventSequence",
     "EventSequenceNumber",
     "EventStore",
@@ -136,6 +138,7 @@ __all__ = [
     "InvalidPortError",
     "MalformedConnectionStringError",
     "MissingHostError",
+    "NamedTag",
     "ObserverRunningState",
     "ObserverState",
     "Observers",
@@ -157,4 +160,5 @@ __all__ = [
     "reactor",
     "read_model",
     "reducer",
+    "tag",
 ]

@@ -17,13 +17,14 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Event stores and namespaces | Yes | Covered (`get_event_store(name, namespace)`) |
 | Event types with generations and JSON schemas | Yes, with migrations | Covered; migrations between generations not yet |
 | Append, append many | Yes | Covered |
-| Append once, named tags, event source definitions | Yes | Append once covered (`append_once`, `append_many_once`). Named tags: not yet. Event source and stream definitions with append routing resolution (`cratis_chronicle.event_sources`, see [Event source and stream definitions](event-sources.md)); not yet sent with appends |
+| Append once, static tags, named tags, event source definitions | Yes | Append once covered (`append_once`, `append_many_once`). [`@tag`](getting-started.md#static-event-tags) covers static tags on events, reactors, reducers, and declarative projections. [Named tags](getting-started.md#named-event-tags) on all four append methods and in the read event context. Event source and stream definitions with append routing resolution (`cratis_chronicle.event_sources`, see [Event source and stream definitions](event-sources.md)); not yet sent with appends |
 | Optimistic concurrency scopes | Yes | Covered |
 | Unique and unique-event-type constraints | Yes | Covered |
 | Read the event log | Yes | Covered: by event source, from a sequence number, tail, has-events |
 | Correlation, causation, identity | Yes | Covered, through `contextvars` |
 | Reactors | Yes, with middlewares | Covered |
 | Reducers | Yes, active and passive | Active reducers covered; passive not yet |
+| Pinned generation delivery and appended generation | Yes | Reactors and reducers can opt in to pinned delivery; their event contexts report the original generation when known |
 | Declarative projections (`IProjectionFor<T>`) | Yes | Covered: from, join, children, removed-with, auto-map, counters, context values |
 | Model-bound projections (attributes on read models) | Yes | Not yet |
 | Read model instances by key | Yes | Covered |

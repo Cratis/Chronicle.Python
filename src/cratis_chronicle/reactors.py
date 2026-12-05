@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar, overload
+from typing import Any, TypeVar, cast, overload
 
 from cratis_chronicle_contracts import observation_reactors_pb2 as contracts
 from cratis_chronicle_contracts import observation_reactors_pb2_grpc
@@ -27,7 +27,7 @@ from cratis_chronicle_contracts import observation_reactors_pb2_grpc
 from .connection import ChronicleConnection
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
-from .events import event_type_of
+from .events import EventGenerationDelivery, event_type_of
 from .observation import (
     EVENT_SOURCE_ID_KEY,
     NONE_OBSERVED,
@@ -37,6 +37,7 @@ from .observation import (
     invoke_handler,
     keep_observing,
 )
+from .tags import _tags_of
 
 __all__ = ["ReactorDescriptor", "Reactors", "reactor", "reactor_descriptor_of", "registered_reactors"]
 
@@ -53,6 +54,7 @@ class ReactorDescriptor:
     event_sequence_id: str = EVENT_LOG
     replayable: bool = True
     start_at_tail: bool = False
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY
 
 
 @overload
@@ -61,7 +63,12 @@ def reactor(cls: C, /) -> C: ...
 
 @overload
 def reactor(
-    *, id: str | None = None, event_sequence: str = EVENT_LOG, replayable: bool = True, start_at_tail: bool = False
+    *,
+    id: str | None = None,
+    event_sequence: str = EVENT_LOG,
+    replayable: bool = True,
+    start_at_tail: bool = False,
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY,
 ) -> Callable[[C], C]: ...
 
 
@@ -73,11 +80,14 @@ def reactor(
     event_sequence: str = EVENT_LOG,
     replayable: bool = True,
     start_at_tail: bool = False,
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY,
 ) -> C | Callable[[C], C]:
     """Declare a class as a reactor. The id defaults to the class name."""
 
     def decorate(target: C) -> C:
-        descriptor = ReactorDescriptor(id or target.__name__, event_sequence, replayable, start_at_tail)
+        descriptor = ReactorDescriptor(
+            id or target.__name__, event_sequence, replayable, start_at_tail, generation_delivery
+        )
         discover_handlers(target)
         setattr(target, _ATTRIBUTE, descriptor)
         _REGISTERED[target] = descriptor
@@ -113,7 +123,14 @@ class Reactors:
         cls = type(instance)
         descriptor = reactor_descriptor_of(cls) or ReactorDescriptor(cls.__name__)
         handlers = discover_handlers(cls)
-        self._event_types.remember(handler.event_class for handler in handlers.values())
+        pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
+        event_classes = (handler.event_class for handler in handlers.values())
+        if pinned:
+            # A pinned observer decodes with its own handler classes. They only fill in for event types nothing else
+            # knows, so they never replace what compatibility observers and event sequence reads decode with.
+            self._event_types.remember_as_fallback(event_classes)
+        else:
+            self._event_types.remember(event_classes)
         if descriptor.id in self._tasks:
             return
 
@@ -134,6 +151,8 @@ class Reactors:
             # Proto3 omits false and the kernel defaults to replayable, so the companion field says it explicitly.
             IsNotReplayable=not descriptor.replayable,
             StartAtTail=descriptor.start_at_tail,
+            Tags=_tags_of(cls),
+            GenerationDelivery=cast(contracts.EventGenerationDelivery, descriptor.generation_delivery),
         )
 
         def registration_for(connection_id: str) -> contracts.ReactorMessage:
@@ -153,12 +172,14 @@ class Reactors:
             if message.ReplayState != contracts.REPLAY_STATE_None and not message.Events and not message.Partitions:
                 return None
             if message.Partitions:
-                outcomes = [await self._observe(instance, handlers, p.Partition, p.Events) for p in message.Partitions]
+                outcomes = [
+                    await self._observe(instance, handlers, p.Partition, p.Events, pinned) for p in message.Partitions
+                ]
                 result = contracts.ReactorResult(
                     DeliveryId=message.DeliveryId, Partitions=[_partition_result(outcome) for outcome in outcomes]
                 )
             else:
-                outcome = await self._observe(instance, handlers, message.Partition, message.Events)
+                outcome = await self._observe(instance, handlers, message.Partition, message.Events, pinned)
                 result = contracts.ReactorResult(
                     DeliveryId=message.DeliveryId,
                     Partition=outcome.partition,
@@ -176,7 +197,7 @@ class Reactors:
         )
 
     async def _observe(
-        self, instance: object, handlers: dict[str, HandlerMethod], partition: str, events: Any
+        self, instance: object, handlers: dict[str, HandlerMethod], partition: str, events: Any, pinned: bool
     ) -> PartitionOutcome:
         last = NONE_OBSERVED
         for appended in events:
@@ -184,7 +205,12 @@ class Reactors:
             handler = handlers.get(context.event_type.id)
             if handler is not None:
                 try:
-                    event = deserialize_event(self._event_types, context.event_type.id, appended.Content)
+                    event = deserialize_event(
+                        self._event_types,
+                        context.event_type.id,
+                        appended.Content,
+                        event_class=handler.event_class if pinned else None,
+                    )
                     await invoke_handler(instance, handler, event, context)
                 except Exception as error:  # noqa: BLE001 - a failing handler fails its partition
                     return PartitionOutcome.failure(partition, last, error)
