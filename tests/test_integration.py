@@ -25,6 +25,7 @@ from cratis_chronicle import (
     ConstraintBuilder,
     EventContext,
     EventGenerationDelivery,
+    NamedTag,
     ProjectionBuilder,
     constraint,
     event_type,
@@ -201,6 +202,21 @@ async def test_static_event_tags_are_read_back_in_the_event_context() -> None:
         result.raise_if_failed()
         (event,) = await store.event_log.get_for_event_source_id(account)
 
+        assert "funding" in event.context.tags
+
+
+async def test_named_event_tags_are_read_back_in_the_event_context() -> None:
+    assert CONNECTION_STRING
+    async with ChronicleClient(CONNECTION_STRING, artifacts=ARTIFACTS) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+        named_tag = NamedTag("channel", "branch")
+
+        result = await store.event_log.append(account, MoneyDeposited(10), tags=["funding"], named_tags=[named_tag])
+        result.raise_if_failed()
+        (event,) = await store.event_log.get_for_event_source_id(account)
+
+        assert event.context.named_tags == (named_tag,)
         assert "funding" in event.context.tags
 
 

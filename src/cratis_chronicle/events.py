@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any, TypeVar, overload
 
 from .errors import UnknownEventTypeError
+from .tags import NamedTag
 
 __all__ = [
     "AppendedEvent",
@@ -166,6 +167,7 @@ class EventContext:
     tags: tuple[str, ...] = ()
     subject: str = ""
     observation_state: EventObservationState = EventObservationState.NONE
+    named_tags: tuple[NamedTag, ...] = ()
     appended_generation: int | None = None
 
 
