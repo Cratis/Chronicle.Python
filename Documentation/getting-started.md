@@ -201,6 +201,13 @@ class BookLoansReducer:
 Methods can be `async`, and can take an `EventContext` as their last parameter. Read the result with
 `await store.read_models.get_instance_by_key(BookLoans, str(book_id))`.
 
+### Pinned generation delivery for reducers
+
+If a reducer's handlers were written against an older event generation, use
+`@reducer(BookLoans, generation_delivery=EventGenerationDelivery.PINNED)`. Import `EventGenerationDelivery` from
+`cratis_chronicle`. The kernel delivers content in the generation declared by each handler's event type. Leave the
+option unset to keep the default, `EventGenerationDelivery.COMPATIBILITY`, and preserve the existing behavior.
+
 ## Projections
 
 A projection declares how events map onto a read model; the kernel runs it, so it keeps working while your process
@@ -249,6 +256,16 @@ keep flowing.
 
 Here `@tag` labels the reactor definition; it doesn't filter which events the reactor receives. You can also tag a
 reducer or declarative projection class to label its definition.
+
+### Pinned generation delivery for reactors
+
+If a reactor still expects an older event generation, use `@reactor(generation_delivery=EventGenerationDelivery.PINNED)`.
+Import `EventGenerationDelivery` from `cratis_chronicle`. The kernel delivers content in the generation declared by
+the handler's event type, and `context.event_type.generation` reports that generation. Leave the option unset to keep
+`EventGenerationDelivery.COMPATIBILITY` and preserve the existing delivery behavior.
+
+`context.appended_generation` reports the original generation, which can differ from the delivered generation. It is
+`None` when the kernel did not record it or when the service does not report it, as with event-log reads.
 
 ## Constraints
 
