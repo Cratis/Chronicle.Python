@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from .constraints import registered_constraints
+from .event_sources import EventSourceDefinition, registered_event_sources
 from .events import registered_event_types
 from .projections import registered_projections
 from .reactors import registered_reactors
@@ -36,6 +37,7 @@ class Artifacts:
     projections: tuple[type, ...] = ()
     constraints: tuple[type, ...] = ()
     instance_factory: InstanceFactory = field(default=lambda cls: cls())
+    event_sources: tuple[type | EventSourceDefinition, ...] = ()
 
     @classmethod
     def discover(cls, *packages: str, instance_factory: InstanceFactory | None = None) -> Artifacts:
@@ -48,21 +50,27 @@ class Artifacts:
             reducers=tuple(registered_reducers()),
             projections=tuple(registered_projections()),
             constraints=tuple(registered_constraints()),
+            event_sources=tuple(registered_event_sources()),
             **({"instance_factory": instance_factory} if instance_factory else {}),
         )
 
     @classmethod
-    def of(cls, artifacts: Iterable[type], *, instance_factory: InstanceFactory | None = None) -> Artifacts:
-        """Sort a list of decorated classes into their kinds."""
+    def of(
+        cls, artifacts: Iterable[type | EventSourceDefinition], *, instance_factory: InstanceFactory | None = None
+    ) -> Artifacts:
+        """Sort decorated classes and event source definitions into their kinds."""
         items = list(artifacts)
+        classes = [item for item in items if isinstance(item, type)]
         events, reactors, reducers = registered_event_types(), registered_reactors(), registered_reducers()
         projections, constraints = registered_projections(), set(registered_constraints())
+        sources = registered_event_sources()
         return cls(
-            event_types=tuple(item for item in items if item in events),
-            reactors=tuple(item for item in items if item in reactors),
-            reducers=tuple(item for item in items if item in reducers),
-            projections=tuple(item for item in items if item in projections),
-            constraints=tuple(item for item in items if item in constraints),
+            event_types=tuple(item for item in classes if item in events),
+            reactors=tuple(item for item in classes if item in reactors),
+            reducers=tuple(item for item in classes if item in reducers),
+            projections=tuple(item for item in classes if item in projections),
+            constraints=tuple(item for item in classes if item in constraints),
+            event_sources=tuple(item for item in items if isinstance(item, EventSourceDefinition) or item in sources),
             **({"instance_factory": instance_factory} if instance_factory else {}),
         )
 

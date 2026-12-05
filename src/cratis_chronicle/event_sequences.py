@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import IntEnum
 from typing import Any, Protocol
@@ -25,6 +25,8 @@ from ._wire import (
 from .connection import ChronicleConnection
 from .correlation import current_causation, current_correlation_id, current_identity
 from .errors import ChronicleError
+from .event_sources import ConcurrencyDimensions, EventSources, Routed
+from .event_sources.routing import EventSourceReference, Route, resolve_append_route, resolve_routed_event
 from .event_types import EventTypes
 from .events import (
     AppendedEvent,
@@ -96,6 +98,8 @@ class ConcurrencyScope:
 
 
 _NO_CONCURRENCY = sequences_pb2.ConcurrencyScope(SequenceNumber=EventSequenceNumber.UNAVAILABLE)
+_DEFAULT_STREAM_TYPE = "All"
+_DEFAULT_STREAM_ID = "Default"
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +288,7 @@ def event_context_from_contract(contract: Any, event_store: str = "", namespace:
         observation_state=EventObservationState(int(contract.ObservationState)),
         named_tags=tuple(NamedTag(tag.Name, tag.Value) for tag in getattr(contract, "NamedTags", ())),
         appended_generation=getattr(contract, "AppendedGeneration", 0) or None,
+        event_source=getattr(contract, "EventSource", "") or None,
     )
 
 
@@ -336,6 +341,30 @@ def _idempotency_conflicts(conflicts: Iterable[Any]) -> tuple[IdempotencyKeyConf
         )
         for conflict in conflicts
     )
+
+
+def _append_result(response: Any, *, keyed: bool) -> AppendResult:
+    return AppendResult(
+        correlation_id=from_bcl_guid(response.CorrelationId),
+        sequence_number=response.SequenceNumber,
+        constraint_violations=_constraint_violations(response.ConstraintViolations),
+        concurrency_violations=(
+            (_concurrency_violation(response.ConcurrencyViolation),) if response.HasConcurrencyViolations else ()
+        ),
+        errors=tuple(response.Errors),
+        outcome=_append_outcome(response.Outcome) if keyed else AppendOutcome.COMMITTED,
+        idempotency_conflicts=_idempotency_conflicts(response.IdempotencyConflicts) if keyed else (),
+    )
+
+
+def _distinct_concurrency_scopes(scopes: Iterable[ConcurrencyScope]) -> Iterable[ConcurrencyScope]:
+    earliest: dict[tuple[bool, str | None, str | None, str | None], ConcurrencyScope] = {}
+    for scope in scopes:
+        filters = (scope.event_source_id, scope.event_source_type, scope.event_stream_type, scope.event_stream_id)
+        previous = earliest.get(filters)
+        if previous is None or scope.sequence_number < previous.sequence_number:
+            earliest[filters] = scope
+    return earliest.values()
 
 
 def _append_many_result(
@@ -408,9 +437,12 @@ class EventSequence:
         event_store: str,
         namespace: str,
         event_sequence_id: str = EVENT_LOG,
+        *,
+        event_sources: EventSources | None = None,
     ) -> None:
         self._connection = connection
         self._event_types = event_types
+        self._event_sources = event_sources if event_sources is not None else EventSources(connection, event_store)
         self._event_store = event_store
         self._namespace = namespace
         self.id = event_sequence_id
@@ -422,11 +454,38 @@ class EventSequence:
     def _stub(self) -> sequences_pb2_grpc.EventSequencesStub:
         return self._connection.stub(sequences_pb2_grpc.EventSequencesStub)
 
+    @staticmethod
+    def _definition_scope(route: Route, event_stream_id: str | None) -> ConcurrencyScope | None:
+        dimensions = route.dimensions
+        if dimensions == ConcurrencyDimensions.NONE:
+            return None
+        return ConcurrencyScope(
+            event_source_id=bool(dimensions & ConcurrencyDimensions.EVENT_SOURCE_ID),
+            event_source_type=route.source_type if dimensions & ConcurrencyDimensions.EVENT_SOURCE_TYPE else None,
+            event_stream_type=(route.stream_type or _DEFAULT_STREAM_TYPE)
+            if dimensions & ConcurrencyDimensions.EVENT_STREAM_TYPE
+            else None,
+            event_stream_id=(event_stream_id or _DEFAULT_STREAM_ID)
+            if dimensions & ConcurrencyDimensions.EVENT_STREAM_ID
+            else None,
+        )
+
+    async def _scope_at_tail(self, event_source_id: str, scope: ConcurrencyScope) -> ConcurrencyScope:
+        tail = await self.get_tail_sequence_number(
+            event_source_id=event_source_id if scope.event_source_id else None,
+            event_source_type=scope.event_source_type,
+            event_stream_type=scope.event_stream_type,
+            event_stream_id=scope.event_stream_id,
+        )
+        return replace(scope, sequence_number=tail)
+
     async def append(
         self,
         event_source_id: str | uuid.UUID,
         event: object,
         *,
+        event_source: EventSourceReference | None = None,
+        event_stream: str | None = None,
         event_source_type: str | None = None,
         event_stream_type: str | None = None,
         event_stream_id: str | None = None,
@@ -452,6 +511,8 @@ class EventSequence:
             occurred=occurred,
             subject=subject,
             named_tags=named_tags,
+            event_source=event_source,
+            event_stream=event_stream,
         )
 
     async def append_once(
@@ -460,6 +521,8 @@ class EventSequence:
         event: object,
         idempotency_key: str,
         *,
+        event_source: EventSourceReference | None = None,
+        event_stream: str | None = None,
         event_source_type: str | None = None,
         event_stream_type: str | None = None,
         event_stream_id: str | None = None,
@@ -483,6 +546,8 @@ class EventSequence:
             subject=subject,
             named_tags=named_tags,
             idempotency_key=idempotency_key,
+            event_source=event_source,
+            event_stream=event_stream,
         )
 
     async def _append(
@@ -499,9 +564,19 @@ class EventSequence:
         subject: str | None,
         named_tags: Sequence[NamedTag] | None,
         idempotency_key: str | None = None,
+        event_source: EventSourceReference | None = None,
+        event_stream: str | None = None,
     ) -> AppendResult:
         contract_tags = _named_tags_contract(named_tags)
         source_id = str(event_source_id)
+        route = resolve_append_route(
+            self._event_sources, event_source, event_stream, event_source_type, event_stream_type
+        )
+        if route is not None:
+            event_source_type = route.source_type
+            event_stream_type = route.stream_type or event_stream_type
+            if concurrency_scope is None and (scope := self._definition_scope(route, event_stream_id)) is not None:
+                concurrency_scope = await self._scope_at_tail(source_id, scope)
         request_type, rpc_name = _SINGLE_APPEND_CONTRACTS[idempotency_key is not None, bool(contract_tags)]
         extra_fields: dict[str, Any] = {"NamedTags": contract_tags} if contract_tags else {}
         if idempotency_key is not None:
@@ -524,32 +599,75 @@ class EventSequence:
             ConcurrencyScope=concurrency_scope._to_contract() if concurrency_scope else _NO_CONCURRENCY,
             **extra_fields,
         )
+        if route is not None:
+            request.EventSource = route.definition.name
         if occurred is not None:
             request.Occurred.Value = format_datetime(occurred)
         result = await getattr(self._stub, rpc_name)(request)
         ensure_command_succeeded(result, "append an event")
-        response = result.Response
-        violation = response.ConcurrencyViolation
-        outcome = AppendOutcome.COMMITTED
-        conflicts: tuple[IdempotencyKeyConflict, ...] = ()
-        if idempotency_key is not None:
-            outcome = _append_outcome(response.Outcome)
-            conflicts = _idempotency_conflicts(response.IdempotencyConflicts)
-        return AppendResult(
-            correlation_id=from_bcl_guid(response.CorrelationId),
-            sequence_number=response.SequenceNumber,
-            constraint_violations=_constraint_violations(response.ConstraintViolations),
-            concurrency_violations=(_concurrency_violation(violation),) if response.HasConcurrencyViolations else (),
-            errors=tuple(response.Errors),
-            outcome=outcome,
-            idempotency_conflicts=conflicts,
-        )
+        return _append_result(result.Response, keyed=idempotency_key is not None)
+
+    async def _batch_concurrency_scopes(
+        self,
+        source_id: str,
+        events: Sequence[tuple[object, Route | None, str | None]],
+        explicit_scope: ConcurrencyScope | None,
+        *,
+        keyed: bool = False,
+    ) -> list[sequences_pb2.EventSourceConcurrencyScope]:
+        if explicit_scope is not None:
+            return [
+                sequences_pb2.EventSourceConcurrencyScope(EventSourceId=source_id, Scope=explicit_scope._to_contract())
+            ]
+
+        scopes = [
+            scope
+            for _, route, stream_id in events
+            if route is not None and (scope := self._definition_scope(route, stream_id)) is not None
+        ]
+        if keyed and len(set(scopes)) > 1:
+            raise ValueError(
+                "append_many_once cannot use multiple concurrency scopes for one event source id; "
+                "pass a single explicit concurrency_scope"
+            )
+        scopes_at_tail = [await self._scope_at_tail(source_id, scope) for scope in scopes]
+        return [
+            sequences_pb2.EventSourceConcurrencyScope(EventSourceId=source_id, Scope=scope._to_contract())
+            for scope in _distinct_concurrency_scopes(scopes_at_tail)
+        ]
+
+    def _resolve_batch(
+        self,
+        events: Sequence[object],
+        event_source: EventSourceReference | None,
+        event_stream: str | None,
+        event_stream_id: str | None,
+        event_source_type: str | None = None,
+        event_stream_type: str | None = None,
+    ) -> list[tuple[object, Route | None, str | None]]:
+        if not events:
+            resolve_append_route(self._event_sources, event_source, event_stream, event_source_type, event_stream_type)
+        return [
+            resolve_routed_event(
+                self._event_sources,
+                event,
+                event_source,
+                event_stream,
+                event_stream_id,
+                event_source_type,
+                event_stream_type,
+            )
+            for event in events
+        ]
 
     async def append_many(
         self,
         event_source_id: str | uuid.UUID,
         events: Sequence[object],
         *,
+        event_source: EventSourceReference | None = None,
+        event_stream: str | None = None,
+        event_stream_id: str | None = None,
         tags: Sequence[str] = (),
         concurrency_scope: ConcurrencyScope | None = None,
         occurred: datetime | None = None,
@@ -558,6 +676,16 @@ class EventSequence:
         """Append several events for one event source in a single transaction: all of them are appended, or none."""
         contract_tags = _named_tags_contract(named_tags)
         source_id = str(event_source_id)
+        if (
+            event_source is not None
+            or event_stream is not None
+            or event_stream_id not in (None, "", _DEFAULT_STREAM_ID)
+            or any(isinstance(event, Routed) for event in events)
+        ):
+            resolved = self._resolve_batch(events, event_source, event_stream, event_stream_id)
+            return await self._append_many_for_event_sources(
+                source_id, resolved, tags, concurrency_scope, occurred, named_tags=contract_tags
+            )
         events_to_append: list[dict[str, Any]] = []
         static_tags: list[str] = []
         for event in events:
@@ -590,11 +718,53 @@ class EventSequence:
         ensure_command_succeeded(result, "append events")
         return _append_many_result(result.Response)
 
+    async def _append_many_for_event_sources(
+        self,
+        source_id: str,
+        resolved: Sequence[tuple[object, Route | None, str | None]],
+        tags: Sequence[str],
+        concurrency_scope: ConcurrencyScope | None,
+        occurred: datetime | None,
+        *,
+        named_tags: Sequence[sequences_pb2.NamedTag],
+    ) -> AppendManyResult:
+        occurred_contract = (
+            sequences_pb2.SerializableDateTimeOffset(Value=format_datetime(occurred)) if occurred is not None else None
+        )
+        entries = [
+            _event_for_source(source_id, event, route, stream_id, occurred_contract, named_tags=named_tags)
+            for event, route, stream_id in resolved
+        ]
+        request_type = (
+            sequences_pb2.AppendManyForEventSourcesWithNamedTagsRequest
+            if named_tags
+            else sequences_pb2.AppendManyForEventSourcesRequest
+        )
+        request = request_type(
+            EventStore=self._event_store,
+            Namespace=self._namespace,
+            EventSequenceId=self.id,
+            Events=entries,
+            CorrelationId=to_bcl_guid(current_correlation_id()),
+            Tags=_merge_tags((tag for event, _, _ in resolved for tag in _tags_of(type(event))), tags),
+            Causation=[_causation_contract(link) for link in current_causation()],
+            CausedBy=_identity_contract(current_identity()),
+            ConcurrencyScopes=await self._batch_concurrency_scopes(source_id, resolved, concurrency_scope),
+        )
+        append = (
+            self._stub.AppendManyForEventSourcesWithNamedTags if named_tags else self._stub.AppendManyForEventSources
+        )
+        result = await append(request)
+        ensure_command_succeeded(result, "append events")
+        return _append_many_result(result.Response)
+
     async def append_many_once(
         self,
         event_source_id: str | uuid.UUID,
         events: Sequence[tuple[object, str]],
         *,
+        event_source: EventSourceReference | None = None,
+        event_stream: str | None = None,
         event_source_type: str | None = None,
         event_stream_type: str | None = None,
         event_stream_id: str | None = None,
@@ -604,7 +774,10 @@ class EventSequence:
         subject: str | None = None,
         named_tags: Sequence[NamedTag] | None = None,
     ) -> AppendManyResult:
-        """Append ``(event, idempotency_key)`` pairs for one source, committing any new events as one batch."""
+        """Append ``(event, idempotency_key)`` pairs for one source, committing any new events as one batch.
+
+        Pass an explicit scope if the event routes resolve to more than one definition scope.
+        """
         # Snapshot the pairs first, so serializing an event cannot change a key after it was validated.
         pairs = [(event, key) for event, key in events]
         for _, key in pairs:
@@ -613,10 +786,17 @@ class EventSequence:
         occurred_contract = (
             sequences_pb2.SerializableDateTimeOffset(Value=format_datetime(occurred)) if occurred is not None else None
         )
+        resolved = self._resolve_batch(
+            [event for event, _ in pairs],
+            event_source,
+            event_stream,
+            event_stream_id,
+            event_source_type,
+            event_stream_type,
+        )
         contract_tags = _named_tags_contract(named_tags)
-        named_tag_fields = {"NamedTags": contract_tags} if contract_tags else {}
         request_tags, tags_by_event = _keyed_batch_tags(
-            (event for event, _ in pairs), tags, has_named_tags=bool(contract_tags)
+            (event for event, _, _ in resolved), tags, has_named_tags=bool(contract_tags)
         )
         request_type = (
             sequences_pb2.AppendManyOnceWithNamedTagsRequest if contract_tags else sequences_pb2.AppendManyOnceRequest
@@ -627,29 +807,28 @@ class EventSequence:
             EventSequenceId=self.id,
             Events=[
                 dict(
-                    Event=dict(
-                        EventSourceId=source_id,
-                        EventSourceType=event_source_type,
-                        EventStreamType=event_stream_type,
-                        EventStreamId=event_stream_id,
-                        EventType=_event_type_contract(event_type_of(event)),
-                        Content=to_json(event),
-                        Occurred=occurred_contract,
-                        Subject=subject or source_id,
-                        Tags=event_tags,
-                        **named_tag_fields,
+                    Event=_event_for_source(
+                        source_id,
+                        event,
+                        route,
+                        stream_id,
+                        occurred_contract,
+                        event_source_type=event_source_type,
+                        event_stream_type=event_stream_type,
+                        subject=subject,
+                        tags=event_tags,
+                        named_tags=contract_tags,
                     ),
                     IdempotencyKey=key,
                 )
-                for (event, key), event_tags in zip(pairs, tags_by_event, strict=True)
+                for (_, key), (event, route, stream_id), event_tags in zip(pairs, resolved, tags_by_event, strict=True)
             ],
             CorrelationId=to_bcl_guid(current_correlation_id()),
             Tags=list(request_tags),
             Causation=[_causation_contract(link) for link in current_causation()],
             CausedBy=_identity_contract(current_identity()),
+            ConcurrencyScopes=await self._batch_concurrency_scopes(source_id, resolved, concurrency_scope, keyed=True),
         )
-        if concurrency_scope:
-            request.ConcurrencyScopes.add(EventSourceId=source_id, Scope=concurrency_scope._to_contract())
         append = self._stub.AppendManyOnceWithNamedTags if contract_tags else self._stub.AppendManyOnce
         result = await append(request)
         ensure_command_succeeded(result, "append events")
@@ -747,6 +926,37 @@ class EventSequence:
     def _appended_event(self, contract: Any) -> AppendedEvent:
         context = event_context_from_contract(contract.Context, self._event_store, self._namespace)
         return AppendedEvent(context, deserialize_event(self._event_types, context.event_type.id, contract.Content))
+
+
+def _event_for_source(
+    source_id: str,
+    event: object,
+    route: Route | None,
+    stream_id: str | None,
+    occurred: sequences_pb2.SerializableDateTimeOffset | None,
+    *,
+    event_source_type: str | None = None,
+    event_stream_type: str | None = None,
+    subject: str | None = None,
+    tags: Sequence[str] = (),
+    named_tags: Sequence[sequences_pb2.NamedTag] = (),
+) -> dict[str, Any]:
+    entry = dict(
+        EventSourceId=source_id,
+        EventSourceType=route.source_type if route else event_source_type,
+        EventStreamType=(route.stream_type if route else None) or event_stream_type,
+        EventStreamId=stream_id,
+        EventType=_event_type_contract(event_type_of(event)),
+        Content=to_json(event),
+        Occurred=occurred,
+        Subject=subject or source_id,
+        Tags=tags,
+    )
+    if route is not None:
+        entry["EventSource"] = route.definition.name
+    if named_tags:
+        entry["NamedTags"] = named_tags
+    return entry
 
 
 def deserialize_event(
