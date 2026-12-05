@@ -25,6 +25,8 @@ from cratis_chronicle import (
     ConstraintBuilder,
     EventContext,
     EventGenerationDelivery,
+    NamedTag,
+    ObserverRunningState,
     ProjectionBuilder,
     constraint,
     correlation,
@@ -173,6 +175,28 @@ async def test_read_model_queries_return_current_instances_and_key_history() -> 
         assert [[event.content for event in snapshot.events] for snapshot in snapshots] == [[opened], [deposited]]
 
 
+async def test_reactor_state_reports_progress_after_processing_an_event() -> None:
+    assert CONNECTION_STRING
+    artifacts = Artifacts.of([MoneyDeposited, Deposits])
+    async with ChronicleClient(CONNECTION_STRING, artifacts=artifacts) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+        appended = await store.event_log.append(account, MoneyDeposited(10))
+        assert appended.is_success
+        received = await _eventually(lambda: asyncio.sleep(0, [r for r in Deposits.received if r[0] == account]), bool)
+        assert received == [(account, 10)]
+
+        state = await _eventually(
+            lambda: store.observers.get_state("it-deposits"),
+            lambda state: state.next_event_sequence_number == appended.sequence_number + 1,
+        )
+
+        assert state.id == "it-deposits"
+        assert state.running_state is ObserverRunningState.ACTIVE and state.is_subscribed
+        assert state.last_handled_event_sequence_number == appended.sequence_number
+        assert state.next_event_sequence_number == appended.sequence_number + 1
+
+
 async def test_pinned_reactor_receives_an_event_with_its_appended_generation() -> None:
     assert CONNECTION_STRING
     received: asyncio.Queue[tuple[MoneyDeposited, EventContext]] = asyncio.Queue()
@@ -231,6 +255,21 @@ async def test_static_event_tags_are_read_back_in_the_event_context() -> None:
         result.raise_if_failed()
         (event,) = await store.event_log.get_for_event_source_id(account)
 
+        assert "funding" in event.context.tags
+
+
+async def test_named_event_tags_are_read_back_in_the_event_context() -> None:
+    assert CONNECTION_STRING
+    async with ChronicleClient(CONNECTION_STRING, artifacts=ARTIFACTS) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+        named_tag = NamedTag("channel", "branch")
+
+        result = await store.event_log.append(account, MoneyDeposited(10), tags=["funding"], named_tags=[named_tag])
+        result.raise_if_failed()
+        (event,) = await store.event_log.get_for_event_source_id(account)
+
+        assert event.context.named_tags == (named_tag,)
         assert "funding" in event.context.tags
 
 

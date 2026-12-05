@@ -120,6 +120,21 @@ All four append methods combine static and per-call tags, with static tags first
 static tags are present. A batch includes static tags from every event type in the batch. When reading back an
 event, find its tags in `event.context.tags`.
 
+### Named event tags
+
+Use `NamedTag` when a tag needs both a name and a value, such as the channel where a loan started:
+
+```python
+from cratis_chronicle import NamedTag
+
+result = await store.event_log.append(book_id, LoanStarted("reader"), named_tags=[NamedTag("channel", "desk")])
+result.raise_if_failed()
+```
+
+All four append methods accept `named_tags=` alongside plain `tags=`. In a batch, the named tags apply to every
+event. Names must not be blank, and values may be empty strings. Both are case-sensitive and preserved as written;
+repeated name/value pairs are included only once. Read them back from `event.context.named_tags`.
+
 ### Retrying an append safely
 
 Use `append_once` when you might retry an append without knowing whether it reached Chronicle. Choose a nonblank
@@ -286,6 +301,27 @@ the handler's event type, and `context.event_type.generation` reports that gener
 
 `context.appended_generation` reports the original generation, which can differ from the delivered generation. It is
 `None` when the kernel did not record it or when the service does not report it, as with event-log reads.
+
+## Observer operations
+
+Use `store.observers` to inspect a reactor, reducer, or projection in the current namespace. Pass the id used at
+registration, such as `LoanNotifications` for the reactor above. The kernel looks up its event sequence unless you
+pass `event_sequence_id` explicitly.
+
+```python
+state = await store.observers.get_state("LoanNotifications")
+print(state.running_state.name, state.last_handled_event_sequence_number)
+
+for failure in await store.observers.get_failed_partitions("LoanNotifications"):
+    print(failure.partition, failure.is_resolved)
+```
+
+After fixing a handler, use `retry_partition(observer_id, partition)` to retry a failed partition. This does not
+clear quarantine. Use `replay(observer_id)` or `replay_partition(observer_id, partition)` to reprocess earlier events.
+A replay can repeat reactor side effects. `replay` returns a job id if the kernel accepts the replay, not a
+completion signal. `fast_forward(observer_id)` skips pending events and discards outstanding partition failures
+rather than retrying them. An `ACCEPTED` retry or fast-forward outcome means the kernel queued the operation,
+not that it finished.
 
 ## Constraints
 

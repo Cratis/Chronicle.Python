@@ -1,3 +1,3 @@
-```text
-The Python client does not support this workflow yet.
+```python
+job_id = await store.observers.replay("LoanNotifications")
 ```

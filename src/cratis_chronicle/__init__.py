@@ -56,11 +56,22 @@ from .event_sequences import (
 from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
 from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
+from .observers import (
+    FailedPartition,
+    FailedPartitionAttempt,
+    FailureKind,
+    FastForwardOutcome,
+    FastForwardResult,
+    ObserverRunningState,
+    Observers,
+    ObserverState,
+    PartitionRetryOutcome,
+)
 from .projections import ProjectionBuilder, ProjectionRegistrationError, projection
 from .reactors import reactor
 from .read_models import ReadModelSnapshot, read_model
 from .reducers import reducer
-from .tags import tag
+from .tags import NamedTag, tag
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
 from .token_provider import DEFAULT_TOKEN_LIFETIME_SECONDS, OAuthTokenProvider
 
@@ -112,6 +123,11 @@ __all__ = [
     "EventSequenceNumber",
     "EventStore",
     "EventType",
+    "FailedPartition",
+    "FailedPartitionAttempt",
+    "FailureKind",
+    "FastForwardOutcome",
+    "FastForwardResult",
     "IdempotencyConflictReason",
     "IdempotencyKeyConflict",
     "Identity",
@@ -122,6 +138,11 @@ __all__ = [
     "InvalidPortError",
     "MalformedConnectionStringError",
     "MissingHostError",
+    "NamedTag",
+    "ObserverRunningState",
+    "ObserverState",
+    "Observers",
+    "PartitionRetryOutcome",
     "ProjectionBuilder",
     "ProjectionRegistrationError",
     "ReadModelSnapshot",
