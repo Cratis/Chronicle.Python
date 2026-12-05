@@ -200,7 +200,7 @@ class _Definition:
         self._auto_map = False
 
     def _auto_map_contract(self) -> int:
-        return projections_pb2.Enabled if self._auto_map else projections_pb2.Disabled
+        return int(projections_pb2.Enabled if self._auto_map else projections_pb2.Disabled)
 
     def _removed_with_contracts(self) -> list[projections_pb2.KeyValuePair_EventType_RemovedWithDefinition]:
         return [
