@@ -6,6 +6,8 @@
   href: connection-strings.md
 - name: Authentication and TLS
   href: authentication-and-tls.md
+- name: Event Sources and Streams
+  href: event-sources.md
 - name: Feature Coverage
   href: feature-coverage.md
 - name: Building the Client
