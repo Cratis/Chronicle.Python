@@ -18,6 +18,7 @@ from typing import Any, TypeVar
 import pytest
 
 from cratis_chronicle import (
+    AppendOutcome,
     Artifacts,
     ChronicleClient,
     ConcurrencyScope,
@@ -163,6 +164,47 @@ async def test_pinned_reactor_receives_an_event_with_its_appended_generation() -
         assert context.event_source_id == account
         assert context.appended_generation == 1
         assert context.event_type.generation == 1
+
+
+async def test_append_once_reuses_the_sequence_number_without_writing_a_duplicate() -> None:
+    assert CONNECTION_STRING
+    async with ChronicleClient(CONNECTION_STRING, artifacts=ARTIFACTS) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+        deposit = MoneyDeposited(10)
+
+        first = await store.event_log.append_once(account, deposit, "first-deposit")
+        retry = await store.event_log.append_once(account, deposit, "first-deposit")
+
+        assert first.is_success and first.outcome is AppendOutcome.COMMITTED
+        assert retry.is_success and retry.outcome is AppendOutcome.ALREADY_APPENDED
+        assert retry.sequence_number == first.sequence_number
+        log = await store.event_log.get_for_event_source_id(account)
+        assert [event.context.sequence_number for event in log] == [first.sequence_number]
+        assert [event.content for event in log] == [deposit]
+
+
+async def test_append_many_once_commits_only_the_new_events_in_a_retry_batch() -> None:
+    assert CONNECTION_STRING
+    async with ChronicleClient(CONNECTION_STRING, artifacts=ARTIFACTS) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+        first_deposit = (MoneyDeposited(10), "deposit-1")
+        second_deposit = (MoneyDeposited(5), "deposit-2")
+        third_deposit = (MoneyDeposited(3), "deposit-3")
+
+        first = await store.event_log.append_many_once(account, [first_deposit, second_deposit])
+        retry = await store.event_log.append_many_once(account, [second_deposit, third_deposit])
+
+        assert first.is_success and first.outcomes == (AppendOutcome.COMMITTED, AppendOutcome.COMMITTED)
+        assert retry.is_success and retry.outcomes == (AppendOutcome.ALREADY_APPENDED, AppendOutcome.COMMITTED)
+        assert retry.sequence_numbers[0] == first.sequence_numbers[1]
+        log = await store.event_log.get_for_event_source_id(account)
+        assert tuple(event.context.sequence_number for event in log) == (
+            *first.sequence_numbers,
+            retry.sequence_numbers[1],
+        )
+        assert [event.content for event in log] == [first_deposit[0], second_deposit[0], third_deposit[0]]
 
 
 async def test_constraints_and_concurrency_scopes_refuse_appends() -> None:

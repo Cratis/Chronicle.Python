@@ -1,6 +1,6 @@
 ---
 title: Event source and stream definitions
-description: Define registered event sources and streams and resolve append routing and concurrency (partial parity).
+description: Define registered event sources and streams in the Python client and resolve append routing and concurrency dimensions from those definitions.
 ---
 
 `cratis_chronicle.event_sources` provides the transport-independent part of registered event source parity

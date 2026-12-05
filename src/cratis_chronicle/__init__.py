@@ -43,12 +43,15 @@ from .event_sequences import (
     EVENT_LOG,
     AppendFailedError,
     AppendManyResult,
+    AppendOutcome,
     AppendResult,
     ConcurrencyScope,
     ConcurrencyViolation,
     ConstraintViolation,
     EventSequence,
     EventSequenceNumber,
+    IdempotencyConflictReason,
+    IdempotencyKeyConflict,
 )
 from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
@@ -87,6 +90,7 @@ __all__ = [
     "AmbiguousAuthenticationError",
     "AppendFailedError",
     "AppendManyResult",
+    "AppendOutcome",
     "AppendResult",
     "AppendedEvent",
     "Artifacts",
@@ -107,6 +111,8 @@ __all__ = [
     "EventSequenceNumber",
     "EventStore",
     "EventType",
+    "IdempotencyConflictReason",
+    "IdempotencyKeyConflict",
     "Identity",
     "IncompleteCredentialsError",
     "InvalidArtifactError",
