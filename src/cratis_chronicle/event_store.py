@@ -12,6 +12,7 @@ from .artifacts import Artifacts
 from .connection import ChronicleConnection
 from .constraints import Constraints
 from .event_sequences import EVENT_LOG, EventSequence
+from .event_sources import EventSources, event_source_definition_of, validate_definitions
 from .event_types import EventTypes
 from .projections import Projections
 from .reactors import Reactors
@@ -33,19 +34,29 @@ class EventStore:
         self.namespace = namespace
         self._connection = connection
         self.event_types = EventTypes(connection, name)
+        self.event_sources = EventSources(connection, name)
         self.read_models = ReadModels(connection, name, namespace)
         self.reactors = Reactors(connection, self.event_types, name, namespace)
         self.reducers = Reducers(connection, self.event_types, self.read_models, name, namespace)
         self.projections = Projections(connection, self.read_models, name, registrant)
         self.constraints = Constraints(connection, name)
-        self.event_log = EventSequence(connection, self.event_types, name, namespace, EVENT_LOG)
+        self.event_log = EventSequence(
+            connection, self.event_types, name, namespace, EVENT_LOG, event_sources=self.event_sources
+        )
 
     def __repr__(self) -> str:
         return f"EventStore(name='{self.name}', namespace='{self.namespace}')"
 
     def get_event_sequence(self, event_sequence_id: str) -> EventSequence:
         """An event sequence of this event store, by id."""
-        return EventSequence(self._connection, self.event_types, self.name, self.namespace, event_sequence_id)
+        return EventSequence(
+            self._connection,
+            self.event_types,
+            self.name,
+            self.namespace,
+            event_sequence_id,
+            event_sources=self.event_sources,
+        )
 
     async def ensure(self) -> None:
         """Make sure the event store and namespace exist on the kernel."""
@@ -63,7 +74,9 @@ class EventStore:
 
         Event types go first, since everything else refers to them; observers start last.
         """
+        sources = validate_definitions(event_source_definition_of(source) for source in artifacts.event_sources)
         await self.event_types.register(*artifacts.event_types)
+        await self.event_sources.register(*sources)
         create = artifacts.instance_factory
         if artifacts.constraints:
             await self.constraints.register(*(create(cls) for cls in artifacts.constraints))

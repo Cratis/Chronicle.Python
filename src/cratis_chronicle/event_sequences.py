@@ -25,6 +25,7 @@ from ._wire import (
 from .connection import ChronicleConnection
 from .correlation import current_causation, current_correlation_id, current_identity
 from .errors import ChronicleError
+from .event_sources import EventSources
 from .event_types import EventTypes
 from .events import (
     AppendedEvent,
@@ -283,6 +284,7 @@ def event_context_from_contract(contract: Any, event_store: str = "", namespace:
         subject=contract.Subject,
         observation_state=EventObservationState(int(contract.ObservationState)),
         appended_generation=getattr(contract, "AppendedGeneration", 0) or None,
+        event_source=getattr(contract, "EventSource", "") or None,
     )
 
 
@@ -379,9 +381,12 @@ class EventSequence:
         event_store: str,
         namespace: str,
         event_sequence_id: str = EVENT_LOG,
+        *,
+        event_sources: EventSources | None = None,
     ) -> None:
         self._connection = connection
         self._event_types = event_types
+        self._event_sources = event_sources if event_sources is not None else EventSources(connection, event_store)
         self._event_store = event_store
         self._namespace = namespace
         self.id = event_sequence_id

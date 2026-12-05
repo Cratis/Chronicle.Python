@@ -3,6 +3,7 @@
 
 import pytest
 
+from cratis_chronicle import Artifacts
 from cratis_chronicle.event_sources import (
     ConcurrencyDimensions as D,
 )
@@ -13,6 +14,8 @@ from cratis_chronicle.event_sources import (
     InvalidEventSourceDefinitionError,
     UnknownEventSourceError,
     UnknownEventStreamError,
+    event_source,
+    event_source_definition_of,
     resolve_routing,
     validate_definitions,
 )
@@ -27,6 +30,29 @@ ACCOUNT = EventSourceDefinition(
 )
 OTHER = EventSourceDefinition("Order", streams=(EventStreamDefinition("Lines"),))
 DEFS = {d.name: d for d in (ACCOUNT, OTHER)}
+
+
+@pytest.mark.parametrize(
+    ("class_name", "name", "expected"),
+    [
+        ("BankAccountEventSource", None, "BankAccount"),
+        ("EventSource", None, "EventSource"),
+        ("BankAccountEventSource", "ExplicitBankAccount", "ExplicitBankAccount"),
+    ],
+)
+def test_event_source_names_and_discovery(class_name: str, name: str | None, expected: str) -> None:
+    source = event_source(name=name)(type(class_name, (), {}))
+
+    assert event_source_definition_of(source).name == expected
+    assert source in Artifacts.discover().event_sources
+
+
+def test_duplicate_streams_fail_at_decoration() -> None:
+    with pytest.raises(InvalidEventSourceDefinitionError):
+
+        @event_source(streams=(EventStreamDefinition("Transactions"), EventStreamDefinition("Transactions")))
+        class BankAccountEventSource:
+            pass
 
 
 def test_wire_flag_values() -> None:

@@ -149,6 +149,7 @@ class EventContext:
 
     ``appended_generation`` is the generation originally appended, or ``None`` if the kernel did not record it
     or the service does not report it. It can differ from the delivered ``event_type.generation``.
+    ``event_source`` is the registered definition name, or ``None`` for an append without definition routing.
     """
 
     event_type: EventType
@@ -167,6 +168,7 @@ class EventContext:
     subject: str = ""
     observation_state: EventObservationState = EventObservationState.NONE
     appended_generation: int | None = None
+    event_source: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,9 +9,15 @@ The values of :class:`ConcurrencyDimensions` mirror the wire enum of the Chronic
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import IntFlag
+from typing import TypeVar, overload
+
+C = TypeVar("C", bound=type)
+
+_EVENT_SOURCE_ATTRIBUTE = "__chronicle_event_source__"
+_REGISTERED: dict[type, EventSourceDefinition] = {}
 
 
 class ConcurrencyDimensions(IntFlag):
@@ -63,6 +69,59 @@ class EventSourceDefinition:
     def stream(self, name: str) -> EventStreamDefinition | None:
         """Find a stream by name, or `None` when the source does not define it."""
         return next((stream for stream in self.streams if stream.name == name), None)
+
+
+@overload
+def event_source(cls: C, /) -> C: ...
+
+
+@overload
+def event_source(
+    *,
+    name: str | None = None,
+    description: str = "",
+    concurrency: ConcurrencyDimensions = ConcurrencyDimensions.NONE,
+    streams: Iterable[EventStreamDefinition] = (),
+) -> Callable[[C], C]: ...
+
+
+def event_source(
+    cls: C | None = None,
+    /,
+    *,
+    name: str | None = None,
+    description: str = "",
+    concurrency: ConcurrencyDimensions = ConcurrencyDimensions.NONE,
+    streams: Iterable[EventStreamDefinition] = (),
+) -> C | Callable[[C], C]:
+    """Declare an event source. Its default name is the class name without a trailing ``EventSource``."""
+    stream_definitions = tuple(streams)
+
+    def decorate(target: C) -> C:
+        default_name = target.__name__.removesuffix("EventSource") or target.__name__
+        definition = EventSourceDefinition(
+            default_name if name is None else name, description, concurrency, stream_definitions
+        )
+        setattr(target, _EVENT_SOURCE_ATTRIBUTE, definition)
+        _REGISTERED[target] = definition
+        return target
+
+    return decorate(cls) if cls is not None else decorate
+
+
+def event_source_definition_of(source: type | EventSourceDefinition) -> EventSourceDefinition:
+    """Get the definition of a decorated class or return a definition as given."""
+    if isinstance(source, EventSourceDefinition):
+        return source
+    definition = source.__dict__.get(_EVENT_SOURCE_ATTRIBUTE)
+    if not isinstance(definition, EventSourceDefinition):
+        raise InvalidEventSourceDefinitionError(f"'{source.__name__}' is not an event source definition")
+    return definition
+
+
+def registered_event_sources() -> dict[type, EventSourceDefinition]:
+    """Every class decorated with :func:`event_source` that has been imported so far."""
+    return dict(_REGISTERED)
 
 
 def validate_definitions(definitions: Iterable[EventSourceDefinition]) -> tuple[EventSourceDefinition, ...]:
