@@ -9,21 +9,40 @@ import enum
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeVar, overload
+from datetime import datetime
+from typing import Generic, TypeVar, overload
+from uuid import UUID
 
-from cratis_chronicle_contracts import readmodels_pb2, readmodels_pb2_grpc
+from cratis_chronicle_contracts import (
+    readmodelexplorer_pb2,
+    readmodelexplorer_pb2_grpc,
+    readmodels_pb2,
+    readmodels_pb2_grpc,
+)
 from cratis_chronicle_contracts.protobuf_net import bcl_pb2
 
+from ._wire import ensure_query_succeeded, from_bcl_guid, parse_datetime
 from .connection import ChronicleConnection
-from .event_sequences import EVENT_LOG
+from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
+from .event_types import EventTypes
+from .events import AppendedEvent
 from .schemas import json_schema_text
-from .serialization import deserialize
+from .serialization import deserialize, from_json
 
-__all__ = ["ReadModelDescriptor", "ReadModelObserverType", "ReadModels", "read_model", "read_model_descriptor_of"]
+__all__ = [
+    "ReadModelDescriptor",
+    "ReadModelObserverType",
+    "ReadModelSnapshot",
+    "ReadModels",
+    "read_model",
+    "read_model_descriptor_of",
+]
 
 C = TypeVar("C", bound=type)
 T = TypeVar("T")
 _ATTRIBUTE = "__chronicle_read_model__"
+_UNLIMITED_EVENT_COUNT = (1 << 64) - 1
+_MAX_PAGE_SIZE = (1 << 31) - 1
 
 MONGODB_SINK = "MongoDB"
 NO_SINK = "None"
@@ -36,6 +55,16 @@ class ReadModelDescriptor:
     id: str
     container_name: str
     display_name: str
+
+
+@dataclass(frozen=True, slots=True)
+class ReadModelSnapshot(Generic[T]):
+    """State after applying a correlation group, with its events and the first event's timestamp."""
+
+    instance: T
+    events: tuple[AppendedEvent, ...]
+    occurred: datetime | None
+    correlation_id: UUID | None
 
 
 class ReadModelObserverType(enum.IntEnum):
@@ -87,10 +116,18 @@ def read_model_descriptor_of(cls: type) -> ReadModelDescriptor:
 class ReadModels:
     """Registers read models with the kernel and reads instances back."""
 
-    def __init__(self, connection: ChronicleConnection, event_store: str, namespace: str) -> None:
+    def __init__(
+        self,
+        connection: ChronicleConnection,
+        event_store: str,
+        namespace: str,
+        *,
+        event_types: EventTypes | None = None,
+    ) -> None:
         self._connection = connection
         self._event_store = event_store
         self._namespace = namespace
+        self._event_types = event_types if event_types is not None else EventTypes(connection, event_store)
 
     @property
     def _stub(self) -> readmodels_pb2_grpc.ReadModelsStub:
@@ -142,3 +179,69 @@ class ReadModels:
         if not data:
             return None
         return deserialize(cls, data)  # type: ignore[no-any-return]
+
+    async def get_all_instances(
+        self, cls: type[T], *, event_sequence_id: str = EVENT_LOG, event_count: int | None = None
+    ) -> list[T]:
+        """Get all instances, or rebuild their state from the first ``event_count`` events when given."""
+        response = await self._stub.GetAllInstances(
+            readmodels_pb2.GetAllInstancesRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                ReadModelIdentifier=read_model_descriptor_of(cls).id,
+                EventSequenceId=event_sequence_id,
+                EventCount=_UNLIMITED_EVENT_COUNT if event_count is None else event_count,
+            )
+        )
+        return [from_json(cls, instance) for instance in response.Instances]
+
+    async def get_instances(self, cls: type[T], *, skip: int = 0, take: int = 50) -> list[T]:
+        """Get a window of instances from the materialized sink, without replaying events."""
+        if take <= 0:
+            return []
+        skip = max(0, skip)
+        page, local_skip = divmod(skip, take)
+        page_size = take
+        if local_skip:
+            # The kernel offsets by Page * PageSize; fetch a covering range for a non-aligned skip.
+            page, page_size, local_skip = 0, min(_MAX_PAGE_SIZE, skip + take), skip
+        stub = self._connection.stub(readmodels_pb2_grpc.MaterializedReadModelsStub)
+        response = await stub.GetInstances(
+            readmodels_pb2.GetInstancesRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                ReadModel=read_model_descriptor_of(cls).id,
+                Page=page,
+                PageSize=page_size,
+            )
+        )
+        return [from_json(cls, instance) for instance in response.Instances[local_skip : local_skip + take]]
+
+    async def get_snapshots_by_key(
+        self, cls: type[T], key: str, *, event_sequence_id: str = EVENT_LOG
+    ) -> list[ReadModelSnapshot[T]]:
+        """Replay a projection-backed instance, returning its snapshots by correlation group, oldest first."""
+        stub = self._connection.stub(readmodelexplorer_pb2_grpc.ReadModelExplorerStub)
+        response = await stub.AllSnapshotsForReadModel(
+            readmodelexplorer_pb2.AllSnapshotsForReadModelRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                ReadModel=read_model_descriptor_of(cls).id,
+                ReadModelKey=str(key),
+                EventSequenceId=event_sequence_id,
+            )
+        )
+        ensure_query_succeeded(response, "get read model snapshots")
+        return [
+            ReadModelSnapshot(
+                instance=from_json(cls, snapshot.Instance),
+                events=tuple(self._snapshot_event(event) for event in snapshot.Events),
+                occurred=parse_datetime(snapshot.Occurred.Value),
+                correlation_id=from_bcl_guid(snapshot.CorrelationId) if snapshot.HasField("CorrelationId") else None,
+            )
+            for snapshot in response.Data
+        ]
+
+    def _snapshot_event(self, event: readmodelexplorer_pb2.Event) -> AppendedEvent:
+        context = event_context_from_contract(event.Context, self._event_store, self._namespace)
+        return AppendedEvent(context, deserialize_event(self._event_types, context.event_type.id, event.Content))

@@ -29,6 +29,7 @@ from cratis_chronicle import (
     ObserverRunningState,
     ProjectionBuilder,
     constraint,
+    correlation,
     event_type,
     projection,
     reactor,
@@ -143,6 +144,35 @@ async def test_appended_events_reach_the_log_reducers_projections_and_reactors()
             lambda: asyncio.sleep(0, [r for r in Deposits.received if r[0] == account]), lambda r: len(r) == 2
         )
         assert received == [(account, 10), (account, 5)]
+
+
+async def test_read_model_queries_return_current_instances_and_key_history() -> None:
+    assert CONNECTION_STRING
+    artifacts = Artifacts.of([AccountOpened, MoneyDeposited, AccountSummaryProjection])
+    async with ChronicleClient(CONNECTION_STRING, artifacts=artifacts) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+
+        opened = AccountOpened("ada", uuid.uuid4().hex)
+        deposited = MoneyDeposited(10)
+        with correlation() as opening:
+            (await store.event_log.append(account, opened)).raise_if_failed()
+        with correlation() as deposit:
+            (await store.event_log.append(account, deposited)).raise_if_failed()
+
+        expected = [AccountSummary("ada", 1)]
+        assert (
+            await _eventually(
+                lambda: store.read_models.get_all_instances(AccountSummary), lambda instances: instances == expected
+            )
+            == expected
+        )
+        assert await store.read_models.get_instances(AccountSummary, take=1) == expected
+
+        snapshots = await store.read_models.get_snapshots_by_key(AccountSummary, account)
+        assert [snapshot.instance for snapshot in snapshots] == [AccountSummary("ada"), *expected]
+        assert [snapshot.correlation_id for snapshot in snapshots] == [opening, deposit]
+        assert [[event.content for event in snapshot.events] for snapshot in snapshots] == [[opened], [deposited]]
 
 
 async def test_reactor_state_reports_progress_after_processing_an_event() -> None:
