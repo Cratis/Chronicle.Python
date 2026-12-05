@@ -27,8 +27,9 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Pinned generation delivery and appended generation | Yes | Reactors and reducers can opt in to pinned delivery; their event contexts report the original generation when known |
 | Declarative projections (`IProjectionFor<T>`) | Yes | Covered: from, join, children, removed-with, auto-map, counters, context values |
 | Model-bound projections (attributes on read models) | Yes | Not yet |
-| Read model instances by key | Yes | Covered |
-| Read model change watching, snapshots, occurrences | Yes | Not yet |
+| Read model instance retrieval | Yes | Covered: by key, all instances, and paged materialized instances |
+| Read model snapshots | Yes | Projection snapshots by key, grouped by correlation ID; bounded collection replay by event count |
+| Read model change watching, occurrences | Yes | Not yet |
 | Concepts (`ConceptAs<T>`) | Yes | Covered (`@concept`) |
 | Compliance (PII) and encryption | Yes | Not yet |
 | Aggregates / unit of work / transactions | Yes | Not yet |

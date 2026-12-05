@@ -227,6 +227,26 @@ class BookLoansReducer:
 Methods can be `async`, and can take an `EventContext` as their last parameter. Read the result with
 `await store.read_models.get_instance_by_key(BookLoans, str(book_id))`.
 
+### Read model collections and snapshots
+
+Use `get_all_instances(BookLoans)` to retrieve the entire collection. Use `get_instances(BookLoans, skip=0, take=25)`
+to read a page from the materialized sink without replaying events. Both return lists of read model objects.
+
+For a projection-backed model such as `Book` from [Projections](#projections), pass `event_count` to
+`get_all_instances` to rebuild the collection from the first events in the sequence. To see how one instance
+changed over time, use `get_snapshots_by_key`:
+
+```python
+initial_books = await store.read_models.get_all_instances(Book, event_count=10)
+for snapshot in await store.read_models.get_snapshots_by_key(Book, str(book_id)):
+    print(snapshot.instance, snapshot.occurred, snapshot.correlation_id)
+```
+
+Snapshots are returned oldest first, grouped by correlation ID. Each contains the model state after its group
+and the `AppendedEvent` objects in `snapshot.events`. Replay and snapshot queries use the event log by default;
+pass `event_sequence_id` to select another sequence. Snapshot retrieval requires a projection because the kernel
+cannot replay client-side reducers.
+
 ### Pinned generation delivery for reducers
 
 If a reducer's handlers were written against an older event generation, use
