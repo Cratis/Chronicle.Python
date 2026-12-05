@@ -1,38 +1,93 @@
 ---
 title: Event source and stream definitions
-description: Define registered event sources and streams in the Python client and resolve append routing and concurrency dimensions from those definitions.
+description: Register event sources and streams in the Python client and route appends through them with optimistic concurrency.
 ---
 
-`cratis_chronicle.event_sources` provides the transport-independent part of registered event source parity
-(Chronicle 19.30.0, Cratis/Chronicle#4516): definitions, validation, and append routing/concurrency resolution.
-Routing belongs to the append, not to event types.
+An event source definition names a source and its streams. Register the definition with the event store, then choose it when appending. Routing belongs to the append, not to the event type.
+
+## Define and register an event source
+
+Use `@event_source` to declare a source. By default, `AccountEventSource` is registered as `Account`; pass `name=` to choose a different name. You can also pass an `EventSourceDefinition` directly in `Artifacts.of`.
 
 ```python
-from cratis_chronicle.event_sources import (
-    ConcurrencyDimensions,
-    EventSourceDefinition,
-    EventStreamDefinition,
-    resolve_routing,
-)
+from dataclasses import dataclass
 
-account = EventSourceDefinition(
-    "Account",
+from cratis_chronicle import Artifacts, ConcurrencyDimensions, EventStreamDefinition, event_source, event_type
+
+
+@event_source(
+    description="Bank account",
     concurrency=ConcurrencyDimensions.EVENT_SOURCE_ID,
     streams=(
         EventStreamDefinition(
-            "Transactions", concurrency=ConcurrencyDimensions.EVENT_SOURCE_ID | ConcurrencyDimensions.EVENT_STREAM_ID
+            "Transactions",
+            "Money movements",
+            ConcurrencyDimensions.EVENT_SOURCE_ID | ConcurrencyDimensions.EVENT_STREAM_ID,
         ),
     ),
 )
-routing = resolve_routing({account.name: account}, "Account", "Transactions")
+class AccountEventSource:
+    pass
+
+
+@event_type
+@dataclass
+class MoneyDeposited:
+    amount: int
+
+
+artifacts = Artifacts.of([AccountEventSource, MoneyDeposited])
+await store.register(artifacts)
 ```
 
-Rules: names must be non-empty and unique; unknown sources/streams raise; an explicit concurrency scope always wins,
-then the stream default, then the source default; a per-event source override does not inherit a call-level stream;
-no source means the source stays unset.
+You can also pass `artifacts` to `ChronicleClient` to register at startup. Registering a name again replaces its definition. Removing a definition from code does not delete it from the kernel.
 
-## Not yet available
+## Append to a stream
 
-Wire registration (`EventSources` service), definition-aware append, and `EventContext`/observer metadata are blocked:
-the published `cratis-chronicle-contracts` wheel (16.38.2) has no `eventsources` module, Chronicle 19.30.0 publishes no
-Python contracts (the publish job is held off upstream), and this client has no connection/append API yet (issue #4).
+Pass the decorated class, an `EventSourceDefinition`, or the registered name as `event_source`. The definition name determines `EventSourceType`, and the stream name determines `EventStreamType`. Use `event_stream_id` to identify a particular stream instance.
+
+```python
+result = await store.event_log.append(
+    "account-42",
+    MoneyDeposited(100),
+    event_source=AccountEventSource,
+    event_stream="Transactions",
+    event_stream_id="2025",
+)
+result.raise_if_failed()
+```
+
+The same routing arguments work with `append_once`. After reading or observing a routed event, `event.context.event_source` contains `"Account"` on a read, or `context.event_source` in a reactor or reducer. An append without a definition keeps its existing routing and has `event_source` set to `None` in the context.
+
+## Route events within a batch
+
+Use `Routed` to override the call-level defaults for individual events. `append_many` sends the entire batch as one append; each event keeps its own source and stream. When an event selects a different source, it does not inherit the call-level stream name. With `append_many_once`, use `(Routed(event, ...), idempotency_key)` pairs for events that need overrides.
+
+```python
+from cratis_chronicle import EventSourceDefinition, Routed
+
+await store.event_sources.register(EventSourceDefinition("Audit"))
+batch = await store.event_log.append_many(
+    "account-42",
+    [MoneyDeposited(50), Routed(MoneyDeposited(25), event_source="Audit")],
+    event_source=AccountEventSource,
+    event_stream="Transactions",
+    event_stream_id="2025",
+)
+batch.raise_if_failed()
+```
+
+## Choose the concurrency scope
+
+An explicit `concurrency_scope` takes precedence. Otherwise, nonempty stream dimensions take precedence over source dimensions. The client reads the tail using only the selected dimensions and checks for matching events appended since that tail. If there is no matching event yet, the first append is not checked. When neither definition specifies dimensions, the client does not add a concurrency check.
+
+## Routing errors
+
+These errors are raised before the client sends the append:
+
+| Error | Cause |
+| --- | --- |
+| `InvalidEventSourceDefinitionError` | A name is empty, a source name is repeated in one registration, or a stream name is repeated within a source. |
+| `UnknownEventSourceError` | The source is not registered with this event store. |
+| `UnknownEventStreamError` | The stream is not defined on the selected source. |
+| `ConflictingEventSourceRoutingError` | A stream was given without a source, or an explicit source or stream type contradicts the definition route. The legacy defaults `Default` and `All` do not contradict a route. |

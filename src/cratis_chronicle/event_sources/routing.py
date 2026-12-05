@@ -7,8 +7,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, TypeAlias
 
-from .definitions import ConcurrencyDimensions, EventSourceDefinition
+from .definitions import ConcurrencyDimensions, EventSourceDefinition, EventStreamDefinition, event_source_definition_of
+
+if TYPE_CHECKING:
+    from .registry import EventSources
+
+EventSourceReference: TypeAlias = type | EventSourceDefinition | str
 
 
 class UnknownEventSourceError(LookupError):
@@ -30,6 +36,95 @@ class ResolvedRouting:
     event_source: str | None
     event_stream: str | None
     concurrency: ConcurrencyDimensions | None
+
+
+@dataclass(frozen=True, slots=True)
+class Routed:
+    """One event in a batch with routing that overrides the append defaults."""
+
+    event: object
+    event_source: EventSourceReference | None = None
+    event_stream: str | None = None
+    event_stream_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    """A registered definition and optional stream for an append."""
+
+    definition: EventSourceDefinition
+    stream: EventStreamDefinition | None
+
+    @property
+    def source_type(self) -> str:
+        return self.definition.name
+
+    @property
+    def stream_type(self) -> str | None:
+        return self.stream.name if self.stream else None
+
+    @property
+    def dimensions(self) -> ConcurrencyDimensions:
+        return (self.stream.concurrency if self.stream else ConcurrencyDimensions.NONE) or self.definition.concurrency
+
+
+def _source_name(source: EventSourceReference | None) -> str | None:
+    if source is None or isinstance(source, str):
+        return source
+    return event_source_definition_of(source).name
+
+
+def resolve_routed_event(
+    registry: EventSources,
+    event: object,
+    source: EventSourceReference | None,
+    stream: str | None,
+    stream_id: str | None,
+    explicit_source_type: str | None = None,
+    explicit_stream_type: str | None = None,
+) -> tuple[object, Route | None, str | None]:
+    """Apply per-event overrides before resolving against the registered definitions."""
+    if isinstance(event, Routed):
+        if event.event_stream is not None:
+            stream = event.event_stream
+        elif event.event_source is not None and _source_name(event.event_source) != _source_name(source):
+            stream = None
+        if event.event_source is not None:
+            source = event.event_source
+        if event.event_stream_id is not None:
+            stream_id = event.event_stream_id
+        event = event.event
+    return event, resolve_append_route(registry, source, stream, explicit_source_type, explicit_stream_type), stream_id
+
+
+def resolve_append_route(
+    registry: EventSources,
+    source: EventSourceReference | None,
+    stream: str | None,
+    explicit_source_type: str | None,
+    explicit_stream_type: str | None,
+) -> Route | None:
+    """Resolve a source and stream for an append, without overriding contradictory caller metadata."""
+    name = _source_name(source)
+    if name is None:
+        if stream is not None:
+            raise ConflictingEventSourceRoutingError(f"Stream '{stream}' was given without an event source")
+        return None
+    definition = registry.get(name)
+    if explicit_source_type not in (None, "", "Default", name):
+        raise ConflictingEventSourceRoutingError(
+            f"Source type '{explicit_source_type}' contradicts event source '{name}'"
+        )
+    if explicit_stream_type not in (None, "", "All"):
+        if stream is not None and explicit_stream_type != stream:
+            raise ConflictingEventSourceRoutingError(
+                f"Stream type '{explicit_stream_type}' contradicts stream '{stream}' for event source '{name}'"
+            )
+        stream = explicit_stream_type
+    stream_definition = definition.stream(stream) if stream is not None else None
+    if stream is not None and stream_definition is None:
+        raise UnknownEventStreamError(f"Event source '{name}' does not define stream '{stream}'")
+    return Route(definition, stream_definition)
 
 
 def resolve_routing(

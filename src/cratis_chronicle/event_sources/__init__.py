@@ -17,6 +17,7 @@ from .registry import EventSources
 from .routing import (
     ConflictingEventSourceRoutingError,
     ResolvedRouting,
+    Routed,
     UnknownEventSourceError,
     UnknownEventStreamError,
     resolve_routing,
@@ -30,6 +31,7 @@ __all__ = [
     "EventStreamDefinition",
     "InvalidEventSourceDefinitionError",
     "ResolvedRouting",
+    "Routed",
     "UnknownEventSourceError",
     "UnknownEventStreamError",
     "event_source",
