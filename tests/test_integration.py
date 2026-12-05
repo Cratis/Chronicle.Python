@@ -27,6 +27,7 @@ from cratis_chronicle import (
     EventGenerationDelivery,
     EventStreamDefinition,
     NamedTag,
+    ObserverRunningState,
     ProjectionBuilder,
     constraint,
     event_source,
@@ -144,6 +145,28 @@ async def test_appended_events_reach_the_log_reducers_projections_and_reactors()
             lambda: asyncio.sleep(0, [r for r in Deposits.received if r[0] == account]), lambda r: len(r) == 2
         )
         assert received == [(account, 10), (account, 5)]
+
+
+async def test_reactor_state_reports_progress_after_processing_an_event() -> None:
+    assert CONNECTION_STRING
+    artifacts = Artifacts.of([MoneyDeposited, Deposits])
+    async with ChronicleClient(CONNECTION_STRING, artifacts=artifacts) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+        appended = await store.event_log.append(account, MoneyDeposited(10))
+        assert appended.is_success
+        received = await _eventually(lambda: asyncio.sleep(0, [r for r in Deposits.received if r[0] == account]), bool)
+        assert received == [(account, 10)]
+
+        state = await _eventually(
+            lambda: store.observers.get_state("it-deposits"),
+            lambda state: state.next_event_sequence_number == appended.sequence_number + 1,
+        )
+
+        assert state.id == "it-deposits"
+        assert state.running_state is ObserverRunningState.ACTIVE and state.is_subscribed
+        assert state.last_handled_event_sequence_number == appended.sequence_number
+        assert state.next_event_sequence_number == appended.sequence_number + 1
 
 
 async def test_pinned_reactor_receives_an_event_with_its_appended_generation() -> None:
