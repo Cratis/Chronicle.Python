@@ -20,9 +20,12 @@ from typing import Any, TypeVar, cast
 import grpc
 from cratis_chronicle_contracts import clients_pb2, clients_pb2_grpc
 
-from .auth import BearerTokenPlugin, TokenProvider
+from .auth import BearerTokenPlugin
 from .connection_string import ChronicleConnectionOptions
-from .errors import ChronicleConnectionError
+from .errors import ChronicleConnectionError, InsecureTransportError
+from .http_transport import StreamFormTransport
+from .tls import resolve_tls_trust
+from .token_provider import OAuthTokenProvider
 
 __all__ = ["ChronicleConnection", "ConnectionLifecycle"]
 
@@ -114,7 +117,7 @@ class ChronicleConnection:
         self._channel: grpc.aio.Channel | None = None
         self._stubs: dict[Callable[[grpc.aio.Channel], Any], Any] = {}
         self.lifecycle = ConnectionLifecycle()
-        self.token_provider: TokenProvider | None = None
+        self.token_provider: OAuthTokenProvider | None = None
         self._session: asyncio.Task[None] | None = None
 
     @property
@@ -132,23 +135,24 @@ class ChronicleConnection:
     async def open(self, *, timeout: float = 30.0) -> None:
         """Dial the kernel, verify the credentials and establish the keep-alive session."""
         options = self.options
-        root_certificates = self._root_certificates
-        if root_certificates is None and options.skip_tls_validation:
-            # gRPC cannot turn certificate validation off; trusting the certificate the kernel presents is the closest
-            # equivalent, and is what a development kernel with a self-signed certificate needs.
-            root_certificates = await asyncio.to_thread(self._fetch_server_certificate)
-
-        self.token_provider = TokenProvider(
-            f"https://{self._authority()}/connect/token",
-            options.client_id,
-            options.client_secret,
-            self._token_ssl_context(root_certificates),
+        if not options.tls:
+            raise InsecureTransportError(
+                "The Python client connects over TLS only; it never sends credentials over an unencrypted connection"
+            )
+        # skipTlsValidation trusts the certificate a *local* kernel presents (gRPC cannot turn validation off). A remote
+        # kernel's certificate must always chain to a trusted root.
+        trust = await resolve_tls_trust(
+            options, ca_certificates=self._root_certificates, fetch_certificate=self._fetch_server_certificate
         )
-        await asyncio.to_thread(self.token_provider.get_token)
+        assert trust is not None  # options.tls is checked above
+        root_certificates = trust.root_certificates
+
+        self.token_provider = OAuthTokenProvider(options, StreamFormTransport(trust.ssl_context()))
+        await self.token_provider.get_token()
 
         credentials = grpc.composite_channel_credentials(
             grpc.ssl_channel_credentials(root_certificates=root_certificates),
-            grpc.metadata_call_credentials(BearerTokenPlugin(self.token_provider)),
+            grpc.metadata_call_credentials(BearerTokenPlugin(self.token_provider, asyncio.get_running_loop())),
         )
         self._channel = grpc.aio.secure_channel(
             self._authority(),
@@ -184,6 +188,9 @@ class ChronicleConnection:
                 pass
             self._session = None
         self.lifecycle.mark_disconnected()
+        if self.token_provider is not None:
+            await self.token_provider.aclose()
+            self.token_provider = None
         if self._channel is not None:
             await self._channel.close()
             self._channel = None
@@ -193,20 +200,12 @@ class ChronicleConnection:
         host = f"[{self.options.host}]" if ":" in self.options.host else self.options.host
         return f"{host}:{self.options.port}"
 
-    def _fetch_server_certificate(self) -> bytes:
+    def _fetch_server_certificate(self, host: str, port: int) -> str:
         try:
-            return ssl.get_server_certificate((self.options.host, self.options.port), timeout=10).encode()
+            return ssl.get_server_certificate((host, port), timeout=10)
         except OSError as error:
             message = f"Could not reach the kernel at {self._authority()} ({type(error).__name__})"
         raise ChronicleConnectionError(message)
-
-    def _token_ssl_context(self, root_certificates: bytes | None) -> ssl.SSLContext:
-        if root_certificates is not None:
-            context = ssl.create_default_context(cadata=root_certificates.decode())
-            if self.options.skip_tls_validation:
-                context.check_hostname = False
-            return context
-        return ssl.create_default_context()
 
     async def _run_sessions(self) -> None:
         stub = self.stub(clients_pb2_grpc.ConnectionServiceStub)

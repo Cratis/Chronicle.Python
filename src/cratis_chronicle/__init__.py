@@ -31,7 +31,12 @@ from .errors import (
     ChronicleCommandError,
     ChronicleConnectionError,
     ChronicleError,
+    InsecureTransportError,
     InvalidArtifactError,
+    TokenAuthorizationError,
+    TokenError,
+    TokenRequestError,
+    TokenResponseError,
     UnknownEventTypeError,
 )
 from .event_sequences import (
@@ -47,10 +52,13 @@ from .event_sequences import (
 )
 from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventType, Identity, event_type
+from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
 from .projections import ProjectionBuilder, ProjectionRegistrationError, projection
 from .reactors import reactor
 from .read_models import read_model
 from .reducers import reducer
+from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
+from .token_provider import DEFAULT_TOKEN_LIFETIME_SECONDS, OAuthTokenProvider
 
 try:
     __version__ = version("cratis-chronicle")
@@ -58,6 +66,19 @@ except PackageNotFoundError:
     __version__ = "0.0.0"
 
 __all__ = [
+    "DEFAULT_TOKEN_LIFETIME_SECONDS",
+    "HttpResponse",
+    "InsecureTransportError",
+    "OAuthTokenProvider",
+    "StreamFormTransport",
+    "TlsTrust",
+    "TokenAuthorizationError",
+    "TokenError",
+    "TokenRequestError",
+    "TokenResponseError",
+    "TokenTransport",
+    "is_loopback_host",
+    "resolve_tls_trust",
     "DEFAULT_NAMESPACE",
     "DEFAULT_PORT",
     "DEVELOPMENT_CLIENT_ID",

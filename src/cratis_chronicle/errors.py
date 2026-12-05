@@ -11,7 +11,12 @@ __all__ = [
     "ChronicleCommandError",
     "ChronicleConnectionError",
     "ChronicleError",
+    "InsecureTransportError",
     "InvalidArtifactError",
+    "TokenAuthorizationError",
+    "TokenError",
+    "TokenRequestError",
+    "TokenResponseError",
     "UnknownEventTypeError",
 ]
 
@@ -22,6 +27,39 @@ class ChronicleError(Exception):
 
 class ChronicleConnectionError(ChronicleError):
     """The client could not connect or authenticate to the kernel."""
+
+
+class InsecureTransportError(ChronicleConnectionError):
+    """The options would send the client secret or an access token over an unencrypted connection to a remote host."""
+
+
+class TokenError(ChronicleConnectionError):
+    """Base class for failures to obtain an access token. Messages never contain the client secret or a token."""
+
+
+class TokenRequestError(TokenError):
+    """The token request could not be completed: a network, TLS or timeout failure, or an unexpected HTTP status."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        self.status = status
+        super().__init__(message)
+
+
+class TokenAuthorizationError(TokenError):
+    """The token endpoint rejected the client credentials, for example with an OAuth ``invalid_client`` error."""
+
+    def __init__(self, status: int, error: str | None, description: str | None) -> None:
+        self.status = status
+        self.error = error
+        self.description = description
+        detail = ": ".join(part for part in (error, description) if part)
+        super().__init__(
+            f"The token endpoint rejected the client credentials (HTTP {status}){': ' + detail if detail else ''}"
+        )
+
+
+class TokenResponseError(TokenError):
+    """The token endpoint answered successfully but the response is not a usable token response."""
 
 
 class ChronicleCommandError(ChronicleError):

@@ -11,7 +11,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | --- | --- | --- |
 | Connection string (`chronicle://`) | Full grammar, SRV, multiple hosts, API keys, `auth=none` | Single host, client credentials, `skipTlsValidation` |
 | OAuth client credentials, proactive refresh | Yes | Covered |
-| TLS | Validation off by default, custom certificates | Trusts the presented certificate when `skipTlsValidation=true`; `root_certificates` for a CA |
+| TLS | Validation off by default, custom certificates | Trusts a local kernel's presented certificate when `skipTlsValidation=true`; remote kernels always verified; `root_certificates` for a CA |
 | Keep-alive session and reconnect | Yes | Covered: answers keep-alives, watchdog, jittered backoff, observers re-register per connection |
 | Compatibility pre-flight | Yes | Not yet |
 | Event stores and namespaces | Yes | Covered (`get_event_store(name, namespace)`) |
@@ -41,5 +41,6 @@ a claim of behavioral equivalence with every option of the .NET API.
 - The client depends on generated contracts installed from the Chronicle repository's `main` branch, so it follows
   the newest kernel. Pin a commit in `pyproject.toml` to stay on one.
 - gRPC cannot turn certificate validation off. With `skipTlsValidation=true` (the default, like the .NET client) the
-  client trusts whatever certificate the kernel presents when it connects, and the certificate must name the host
-  in the connection string. Set `skipTlsValidation=false` for any non-local kernel.
+  client trusts the certificate a `localhost` or loopback kernel presents when it connects, and the certificate must
+  name the host in the connection string. For any other host the option is ignored: the certificate must chain to a
+  trusted root or to `root_certificates`. See [Authentication and TLS](authentication-and-tls.md).
