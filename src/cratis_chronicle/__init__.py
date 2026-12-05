@@ -54,7 +54,7 @@ from .event_sequences import (
     IdempotencyKeyConflict,
 )
 from .event_store import DEFAULT_NAMESPACE, EventStore
-from .events import AppendedEvent, Causation, EventContext, EventType, Identity, event_type
+from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
 from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
 from .projections import ProjectionBuilder, ProjectionRegistrationError, projection
 from .reactors import reactor
@@ -107,6 +107,7 @@ __all__ = [
     "ConstraintBuilder",
     "ConstraintViolation",
     "EventContext",
+    "EventGenerationDelivery",
     "EventSequence",
     "EventSequenceNumber",
     "EventStore",

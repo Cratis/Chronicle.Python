@@ -283,6 +283,7 @@ def event_context_from_contract(contract: Any, event_store: str = "", namespace:
         subject=contract.Subject,
         observation_state=EventObservationState(int(contract.ObservationState)),
         named_tags=tuple(NamedTag(tag.Name, tag.Value) for tag in getattr(contract, "NamedTags", ())),
+        appended_generation=getattr(contract, "AppendedGeneration", 0) or None,
     )
 
 
@@ -748,12 +749,18 @@ class EventSequence:
         return AppendedEvent(context, deserialize_event(self._event_types, context.event_type.id, contract.Content))
 
 
-def deserialize_event(event_types: EventTypes, event_type_id: str, content: str) -> Any:
-    """Deserialize event content into its registered class, or into plain JSON values when the type is unknown."""
+def deserialize_event(
+    event_types: EventTypes, event_type_id: str, content: str, *, event_class: type | None = None
+) -> Any:
+    """Deserialize event content into its class, or into plain JSON values when the type is unknown.
+
+    ``event_class`` decodes into that class instead of the one known for ``event_type_id``. Pinned observers pass their
+    handler's class, because the kernel delivers content in the generation that class declares.
+    """
     import json
 
     data = json.loads(content) if content else {}
-    cls = event_types.type_for(event_type_id)
+    cls = event_class if event_class is not None else event_types.type_for(event_type_id)
     return deserialize(cls, data) if cls is not None else data
 
 

@@ -23,7 +23,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from cratis_chronicle_contracts import observation_reducers_pb2 as contracts
 from cratis_chronicle_contracts import observation_reducers_pb2_grpc
@@ -32,7 +32,7 @@ from .connection import ChronicleConnection
 from .errors import InvalidArtifactError
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
-from .events import event_type_of
+from .events import EventGenerationDelivery, event_type_of
 from .observation import (
     EVENT_SOURCE_ID_KEY,
     NONE_OBSERVED,
@@ -61,17 +61,23 @@ class ReducerDescriptor:
     read_model: type
     event_sequence_id: str = EVENT_LOG
     active: bool = True
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY
 
 
 def reducer(
-    read_model: type, *, id: str | None = None, event_sequence: str = EVENT_LOG, active: bool = True
+    read_model: type,
+    *,
+    id: str | None = None,
+    event_sequence: str = EVENT_LOG,
+    active: bool = True,
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY,
 ) -> Callable[[C], C]:
     """Declare a class as the reducer of ``read_model``. The id defaults to the class name."""
     if not isinstance(read_model, type):
         raise InvalidArtifactError("@reducer takes the read model class: @reducer(MyReadModel)")
 
     def decorate(target: C) -> C:
-        descriptor = ReducerDescriptor(id or target.__name__, read_model, event_sequence, active)
+        descriptor = ReducerDescriptor(id or target.__name__, read_model, event_sequence, active, generation_delivery)
         discover_handlers(target, read_model=read_model)
         setattr(target, _ATTRIBUTE, descriptor)
         _REGISTERED[target] = descriptor
@@ -115,7 +121,14 @@ class Reducers:
         if descriptor is None:
             raise InvalidArtifactError(f"'{cls.__qualname__}' is not a reducer. Decorate it with @reducer(ReadModel)")
         handlers = discover_handlers(cls, read_model=descriptor.read_model)
-        self._event_types.remember(handler.event_class for handler in handlers.values())
+        pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
+        event_classes = (handler.event_class for handler in handlers.values())
+        if pinned:
+            # A pinned observer decodes with its own handler classes. They only fill in for event types nothing else
+            # knows, so they never replace what compatibility observers and event sequence reads decode with.
+            self._event_types.remember_as_fallback(event_classes)
+        else:
+            self._event_types.remember(event_classes)
         if descriptor.id in self._tasks:
             return
 
@@ -128,6 +141,7 @@ class Reducers:
             ReadModel=read_model_descriptor_of(descriptor.read_model).id,
             IsActive=descriptor.active,
             Tags=_tags_of(cls),
+            GenerationDelivery=cast(contracts.EventGenerationDelivery, descriptor.generation_delivery),
             EventTypes=[
                 contracts.EventTypeWithKeyExpression(
                     EventType=contracts.EventType(
@@ -159,7 +173,7 @@ class Reducers:
             model = descriptor.read_model
             if message.Partitions:
                 outcomes = [
-                    await self._reduce(instance, handlers, model, p.Partition, p.InitialState, p.Events)
+                    await self._reduce(instance, handlers, model, p.Partition, p.InitialState, p.Events, pinned)
                     for p in message.Partitions
                 ]
                 result = contracts.ReducerResult(
@@ -167,7 +181,7 @@ class Reducers:
                 )
             else:
                 outcome = await self._reduce(
-                    instance, handlers, model, message.Partition, message.InitialState, message.Events
+                    instance, handlers, model, message.Partition, message.InitialState, message.Events, pinned
                 )
                 result = contracts.ReducerResult(
                     DeliveryId=message.DeliveryId,
@@ -194,6 +208,7 @@ class Reducers:
         partition: str,
         initial_state: str,
         events: Any,
+        pinned: bool,
     ) -> PartitionOutcome:
         last = NONE_OBSERVED
         try:
@@ -206,7 +221,12 @@ class Reducers:
             handler = handlers.get(context.event_type.id)
             if handler is not None:
                 try:
-                    event = deserialize_event(self._event_types, context.event_type.id, appended.Content)
+                    event = deserialize_event(
+                        self._event_types,
+                        context.event_type.id,
+                        appended.Content,
+                        event_class=handler.event_class if pinned else None,
+                    )
                     state = await invoke_handler(instance, handler, event, context, state)
                 except Exception as error:  # noqa: BLE001 - a failing handler fails its partition
                     return PartitionOutcome.failure(partition, last, error)
