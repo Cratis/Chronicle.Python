@@ -1,6 +1,6 @@
 ---
 title: Feature coverage
-description: Which Chronicle features the Python client covers compared with the .NET client, and its known limitations.
+description: Which Chronicle features the Python client covers compared with the .NET client, where it differs, and the limitations to know before you depend on it.
 ---
 
 The .NET client is the reference for what a Chronicle client offers. This page maps its feature areas to this
