@@ -23,7 +23,7 @@ from cratis_chronicle_contracts import (
 
 from cratis_chronicle import EventGenerationDelivery, event_type, reactor, reducer
 from cratis_chronicle.connection import ChronicleConnection, ConnectionLifecycle
-from cratis_chronicle.event_sequences import event_context_from_contract
+from cratis_chronicle.event_sequences import EventSequence, event_context_from_contract
 from cratis_chronicle.event_types import EventTypes
 from cratis_chronicle.reactors import Reactors
 from cratis_chronicle.read_models import ReadModels
@@ -203,6 +203,46 @@ async def test_pinned_and_compatibility_observers_each_decode_with_their_own_gen
         assert received == [_BookLoanedV1("Dune"), _BookLoanedV2("Dune", "Ann")]
     finally:
         await reducers.stop()
+        await reactors.stop()
+
+
+async def test_event_log_reads_decode_an_event_type_known_only_through_a_pinned_observer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def idle(*_: Any) -> None:
+        await asyncio.Future()
+
+    monkeypatch.setattr("cratis_chronicle.reactors.keep_observing", idle)
+
+    @reactor(id="pinned-loans-only", generation_delivery=EventGenerationDelivery.PINNED)
+    class PinnedLoans:
+        def loaned(self, event: _BookLoanedV1) -> None:
+            pass
+
+    connection = Mock(spec=ChronicleConnection, lifecycle=ConnectionLifecycle())
+    connection.stub.return_value = Mock(
+        FromSequenceNumber=AsyncMock(
+            return_value=sequences_pb2.QueryResult_IEnumerable_AppendedEventResponse(
+                IsAuthorized=True,
+                Data=[
+                    sequences_pb2.AppendedEventResponse(
+                        Context=sequences_pb2.EventContext(
+                            EventType=sequences_pb2.EventType(Id="book-loaned", Generation=1)
+                        ),
+                        Content='{"title": "Dune"}',
+                    )
+                ],
+            )
+        )
+    )
+    event_types = EventTypes(connection, "store")
+    reactors = Reactors(connection, event_types, "store", "ns")
+    await reactors.register(PinnedLoans())
+
+    try:
+        events = await EventSequence(connection, event_types, "store", "ns").get_from()
+        assert [event.content for event in events] == [_BookLoanedV1("Dune")]
+    finally:
         await reactors.stop()
 
 

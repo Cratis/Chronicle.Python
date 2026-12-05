@@ -121,10 +121,13 @@ class Reducers:
             raise InvalidArtifactError(f"'{cls.__qualname__}' is not a reducer. Decorate it with @reducer(ReadModel)")
         handlers = discover_handlers(cls, read_model=descriptor.read_model)
         pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
-        if not pinned:
-            # A pinned observer decodes with its own handler classes, so it must not replace the classes that
-            # compatibility observers and event sequence reads decode with.
-            self._event_types.remember(handler.event_class for handler in handlers.values())
+        event_classes = (handler.event_class for handler in handlers.values())
+        if pinned:
+            # A pinned observer decodes with its own handler classes. They only fill in for event types nothing else
+            # knows, so they never replace what compatibility observers and event sequence reads decode with.
+            self._event_types.remember_as_fallback(event_classes)
+        else:
+            self._event_types.remember(event_classes)
         if descriptor.id in self._tasks:
             return
 
