@@ -17,7 +17,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Event stores and namespaces | Yes | Covered (`get_event_store(name, namespace)`) |
 | Event types with generations and JSON schemas | Yes, with migrations | Covered; migrations between generations not yet |
 | Append, append many | Yes | Covered |
-| Append once, static tags, named tags, event source definitions | Yes | Append once covered (`append_once`, `append_many_once`). [`@tag`](getting-started.md#static-event-tags) covers static tags on events, reactors, reducers, and declarative projections. [Named tags](getting-started.md#named-event-tags) on all four append methods and in the read event context. Event source and stream definitions with append routing resolution (`cratis_chronicle.event_sources`, see [Event source and stream definitions](event-sources.md)); not yet sent with appends |
+| Append once, static tags, named tags, event source definitions | Yes | Append once covered (`append_once`, `append_many_once`). [`@tag`](getting-started.md#static-event-tags) covers static tags on events, reactors, reducers, and declarative projections. [Named tags](getting-started.md#named-event-tags) on all four append methods and in the read event context. [Event source and stream definitions](event-sources.md) support registration, append routing, concurrency dimensions, and source metadata on event contexts |
 | Optimistic concurrency scopes | Yes | Covered |
 | Unique and unique-event-type constraints | Yes | Covered |
 | Read the event log | Yes | Covered: by event source, from a sequence number, tail, has-events |

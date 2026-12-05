@@ -260,6 +260,17 @@ def test_event_context_preserves_the_original_generation(contract: Any, appended
     assert context.event_type.generation == 2
 
 
+@pytest.mark.parametrize(
+    "contract",
+    [sequences_pb2, observation_reactors_pb2, observation_reducers_pb2, observation_multiplexed_pb2, captures_pb2],
+)
+@pytest.mark.parametrize(("event_source", "expected"), [("Account", "Account"), ("", None)])
+def test_event_context_preserves_the_registered_source(contract: Any, event_source: str, expected: str | None) -> None:
+    context = event_context_from_contract(contract.EventContext(EventSource=event_source))
+
+    assert context.event_source == expected
+
+
 def test_event_context_without_an_appended_generation_reports_it_as_unknown() -> None:
     assert event_context_from_contract(sequences_pb2.EventContext()).appended_generation is None
 
