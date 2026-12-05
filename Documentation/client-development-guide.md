@@ -1,10 +1,13 @@
-# Building the Chronicle Python client
+---
+title: Building the Python client
+description: How the Python client is layered on the generated contracts, its wire conventions, and how to develop and test it against a local kernel.
+---
 
 This guide is for contributors to the client. For using it, start with [Getting started](getting-started.md).
 
 ## Set up from source
 
-With Python 3.10 or newer and Git, follow the [development setup](../README.md#development-setup). You also need
+With Python 3.10 or newer and Git, follow the [development setup](https://github.com/Cratis/Chronicle.Python#development-setup). You also need
 Docker to run the local kernel the integration tests use.
 
 ## Architecture boundary

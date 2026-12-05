@@ -1,16 +1,19 @@
-# Getting started
+---
+title: Get started with the Python client
+description: Add cratis-chronicle to a Python project, connect to a local Chronicle kernel, append events, and build read models with reducers, projections and reactors.
+---
 
 Chronicle.Python is the experimental, async-first Python client for Cratis Chronicle. You describe events as
 dataclasses, append them to the event log, and let reducers, projections and reactors build read models and side
 effects from them. The API can still change without notice, and it is not published to PyPI.
 
-The snippets below are excerpts of [`Samples/library`](../Samples/library/main.py), which runs all of them
+The snippets below are excerpts of [`Samples/library`](https://github.com/Cratis/Chronicle.Python/blob/main/Samples/library/main.py), which runs all of them
 against a local kernel.
 
 ## Install
 
 You need Python 3.10 or newer and Git. Add the client as a dependency from GitHub, as in
-[Add it to your project](../README.md#add-it-to-your-project):
+[Add it to your project](https://github.com/Cratis/Chronicle.Python#add-it-to-your-project):
 
 ```shell
 python -m pip install "cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@main"
@@ -209,4 +212,4 @@ Reactors, reducers, projections and constraints are created with no arguments. P
 ## Next
 
 - [Feature coverage](feature-coverage.md) lists what the client covers compared with the .NET client.
-- [`Samples/library`](../Samples/library/main.py) runs every feature above against a local kernel.
+- [`Samples/library`](https://github.com/Cratis/Chronicle.Python/blob/main/Samples/library/main.py) runs every feature above against a local kernel.

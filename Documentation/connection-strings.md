@@ -1,4 +1,7 @@
-# Connection strings
+---
+title: Connection strings
+description: The chronicle:// connection string grammar the Python client accepts, and the typed options parse_connection_string returns.
+---
 
 `cratis_chronicle.parse_connection_string` turns a `chronicle://` connection string into immutable, typed options.
 Parsing only describes the endpoint and the authentication mode. It does not open a channel or fetch a token.
