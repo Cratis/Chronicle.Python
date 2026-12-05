@@ -37,6 +37,7 @@ from .event_sequences import EVENT_LOG
 from .events import EventType, event_type_of
 from .read_models import ReadModelObserverType, ReadModels, read_model_descriptor_of
 from .serialization import camel_case, to_json
+from .tags import _tags_of
 
 __all__ = [
     "ChildrenBuilder",
@@ -322,6 +323,7 @@ def build_definition(instance: object) -> projections_pb2.ProjectionDefinition:
         Children={name: child._contract() for name, child in builder._children.items()},
         RemovedWith=builder._removed_with_contracts(),
         AutoMap=builder._auto_map_contract(),
+        Tags=_tags_of(cls),
     )
 
 

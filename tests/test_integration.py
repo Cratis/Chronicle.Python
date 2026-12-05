@@ -30,6 +30,7 @@ from cratis_chronicle import (
     projection,
     reactor,
     reducer,
+    tag,
 )
 
 CONNECTION_STRING = os.environ.get("CHRONICLE_CONNECTION_STRING")
@@ -157,6 +158,25 @@ async def test_append_once_reuses_the_sequence_number_without_writing_a_duplicat
         log = await store.event_log.get_for_event_source_id(account)
         assert [event.context.sequence_number for event in log] == [first.sequence_number]
         assert [event.content for event in log] == [deposit]
+
+
+async def test_static_event_tags_are_read_back_in_the_event_context() -> None:
+    @tag("funding")
+    @event_type(id="it-initial-deposit")
+    @dataclass
+    class InitialDeposit:
+        amount: int
+
+    assert CONNECTION_STRING
+    async with ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([InitialDeposit])) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+
+        result = await store.event_log.append(account, InitialDeposit(10))
+        result.raise_if_failed()
+        (event,) = await store.event_log.get_for_event_source_id(account)
+
+        assert "funding" in event.context.tags
 
 
 async def test_append_many_once_commits_only_the_new_events_in_a_retry_batch() -> None:

@@ -2,17 +2,24 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 import asyncio
 from collections.abc import Awaitable
+from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, TypeVar
+from unittest.mock import AsyncMock
 
 import grpc
 import pytest
 from cratis_chronicle_contracts import projections_pb2
 
+from cratis_chronicle import ProjectionBuilder, event_type, parse_connection_string, projection, tag
+from cratis_chronicle.connection import ChronicleConnection
 from cratis_chronicle.projection_registration import (
     ProjectionRegistrationNotApplied,
     default_registrant,
     register_projections,
 )
+from cratis_chronicle.projections import Projections
+from cratis_chronicle.read_models import ReadModels
 
 T = TypeVar("T")
 
@@ -138,3 +145,34 @@ def test_waiting_gives_up_with_a_warning_and_does_not_fail(caplog: pytest.LogCap
     with caplog.at_level("WARNING", logger="cratis_chronicle"):
         register(stub, Sleeper(), registrant="orders", max_wait=1.0)
     assert "has not finished applying" in caplog.text
+
+
+async def test_declarative_projection_registration_sends_the_projection_class_tags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @event_type
+    @dataclass
+    class StockCounted:
+        quantity: int
+
+    @tag("model-only")
+    @dataclass
+    class Stock:
+        quantity: int = 0
+
+    @projection(Stock)
+    @tag("inventory", "read-side")
+    class StockProjection:
+        def define(self, builder: ProjectionBuilder) -> None:
+            builder.from_(StockCounted).set("quantity")
+
+    connection = ChronicleConnection(parse_connection_string("chronicle://localhost:35000"))
+    register = AsyncMock()
+    monkeypatch.setattr(connection, "stub", lambda _: SimpleNamespace(Register=register, RegisterMany=AsyncMock()))
+    projections = Projections(connection, ReadModels(connection, "store", "testing"), "store", "")
+
+    await projections.register(StockProjection())
+
+    register.assert_awaited_once()
+    (definition,) = register.await_args.args[0].Projections
+    assert list(definition.Tags) == ["inventory", "read-side"]

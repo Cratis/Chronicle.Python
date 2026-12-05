@@ -94,6 +94,32 @@ An append that breaks a constraint or a concurrency scope is reported on the res
 check `result.is_success`, inspect `constraint_violations` and `concurrency_violations`, or call
 `raise_if_failed()`. `append_many` appends several events for one event source atomically.
 
+### Static event tags
+
+Use `@tag` to label every occurrence of an event type without repeating the label at each append. Pass `tags=`
+for labels that apply only to a particular append:
+
+```python
+from dataclasses import dataclass
+
+from cratis_chronicle import event_type, tag
+
+
+@tag("library", "loans")
+@event_type
+@dataclass
+class LoanStarted:
+    borrower: str
+
+
+result = await store.event_log.append(book_id, LoanStarted("reader"), tags=("imported",))
+result.raise_if_failed()
+```
+
+All four append methods combine static and per-call tags, with static tags first and duplicates removed when
+static tags are present. A batch includes static tags from every event type in the batch. When reading back an
+event, find its tags in `event.context.tags`.
+
 ### Retrying an append safely
 
 Use `append_once` when you might retry an append without knowing whether it reached Chronicle. Choose a nonblank
@@ -208,9 +234,10 @@ event sources, and `children` for collections.
 A reactor runs side effects as events are appended:
 
 ```python
-from cratis_chronicle import EventContext, reactor
+from cratis_chronicle import EventContext, reactor, tag
 
 
+@tag("loans", "notifications")
 @reactor
 class LoanNotifications:
     async def borrowed(self, event: BookBorrowed, context: EventContext) -> None:
@@ -219,6 +246,9 @@ class LoanNotifications:
 
 A method that raises fails only its event source's partition; the kernel retries it later while other event sources
 keep flowing.
+
+Here `@tag` labels the reactor definition; it doesn't filter which events the reactor receives. You can also tag a
+reducer or declarative projection class to label its definition.
 
 ## Constraints
 

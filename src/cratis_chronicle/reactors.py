@@ -37,6 +37,7 @@ from .observation import (
     invoke_handler,
     keep_observing,
 )
+from .tags import _tags_of
 
 __all__ = ["ReactorDescriptor", "Reactors", "reactor", "reactor_descriptor_of", "registered_reactors"]
 
@@ -134,6 +135,7 @@ class Reactors:
             # Proto3 omits false and the kernel defaults to replayable, so the companion field says it explicitly.
             IsNotReplayable=not descriptor.replayable,
             StartAtTail=descriptor.start_at_tail,
+            Tags=_tags_of(cls),
         )
 
         def registration_for(connection_id: str) -> contracts.ReactorMessage:
