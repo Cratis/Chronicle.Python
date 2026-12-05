@@ -32,7 +32,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Compliance (PII) and encryption | Yes | Not yet |
 | Aggregates / unit of work / transactions | Yes | Not yet |
 | Event seeding, jobs, webhooks, event store subscriptions | Yes | Not yet |
-| Observers management (replay, failed partitions) | Yes | Not yet |
+| Observers management (replay, failed partitions) | Yes | [Observer operations](getting-started.md#observer-operations): state, replay, partition replay, failed partition history and retry, fast-forward |
 | Telemetry (OpenTelemetry) | Yes | Not yet |
 | Framework integration | ASP.NET Core | None; plain `asyncio` |
 

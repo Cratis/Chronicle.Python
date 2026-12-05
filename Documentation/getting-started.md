@@ -220,6 +220,27 @@ class LoanNotifications:
 A method that raises fails only its event source's partition; the kernel retries it later while other event sources
 keep flowing.
 
+## Observer operations
+
+Use `store.observers` to inspect a reactor, reducer, or projection in the current namespace. Pass the id used at
+registration, such as `LoanNotifications` for the reactor above. The kernel looks up its event sequence unless you
+pass `event_sequence_id` explicitly.
+
+```python
+state = await store.observers.get_state("LoanNotifications")
+print(state.running_state.name, state.last_handled_event_sequence_number)
+
+for failure in await store.observers.get_failed_partitions("LoanNotifications"):
+    print(failure.partition, failure.is_resolved)
+```
+
+After fixing a handler, use `retry_partition(observer_id, partition)` to retry a failed partition. This does not
+clear quarantine. Use `replay(observer_id)` or `replay_partition(observer_id, partition)` to reprocess earlier events.
+A replay can repeat reactor side effects. `replay` returns a job id if the kernel accepts the replay, not a
+completion signal. `fast_forward(observer_id)` skips pending events and discards outstanding partition failures
+rather than retrying them. An `ACCEPTED` retry or fast-forward outcome means the kernel queued the operation,
+not that it finished.
+
 ## Constraints
 
 ```python
