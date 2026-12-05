@@ -36,18 +36,23 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    # Temporary release asset until PyPI trusted publishing is configured.
-    "cratis-chronicle-contracts @ https://github.com/Cratis/Chronicle/releases/download/v16.38.2/cratis_chronicle_contracts-16.38.2-py3-none-any.whl#sha256=357052da8a62653dcfa40c8051c4af2c6a6d29295cb6783f59dd5efdf4bdc3f9",
+    # Installed straight from the Chronicle repository until the contracts are published to PyPI. The build generates the
+    # gRPC stubs from the committed .proto files, so the install needs network access to GitHub and git on the PATH.
+    "cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@main#subdirectory=Source/Clients/Python",
+    "grpcio>=1.83.0,<2",
+    "protobuf>=7.35.1,<8",
 ]
 
 [project.optional-dependencies]
 dev = [
     "build",
     "mypy",
+    "pytest-asyncio",
     "pytest",
     "pytest-cov",
     "ruff",
     "twine",
+    "types-grpcio",
 ]
 
 [project.urls]
@@ -70,6 +75,9 @@ packages = ["src/cratis_chronicle"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers --cov=cratis_chronicle --cov-report=term-missing"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["integration: needs a running Chronicle development kernel (CHRONICLE_CONNECTION_STRING)"]
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -83,3 +91,14 @@ select = ["B", "E", "F", "I", "UP"]
 python_version = "3.10"
 strict = true
 packages = ["cratis_chronicle"]
+
+# The generated contracts ship .pyi stubs that do not parse where a proto enum has a value named None, so mypy does
+# not read them; the client's own code is still checked strictly.
+[[tool.mypy.overrides]]
+module = ["cratis_chronicle_contracts", "cratis_chronicle_contracts.*"]
+follow_imports = "skip"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["grpc", "grpc.*"]
+ignore_missing_imports = true

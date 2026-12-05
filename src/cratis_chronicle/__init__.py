@@ -5,6 +5,9 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+from .artifacts import Artifacts
+from .client import ChronicleClient
+from .concepts import concept
 from .connection_string import (
     DEFAULT_PORT,
     DEVELOPMENT_CLIENT_ID,
@@ -22,6 +25,40 @@ from .connection_string import (
     UnsupportedSchemeError,
     parse_connection_string,
 )
+from .constraints import ConstraintBuilder, constraint
+from .correlation import causation, correlation, identity
+from .errors import (
+    ChronicleCommandError,
+    ChronicleConnectionError,
+    ChronicleError,
+    InsecureTransportError,
+    InvalidArtifactError,
+    TokenAuthorizationError,
+    TokenError,
+    TokenRequestError,
+    TokenResponseError,
+    UnknownEventTypeError,
+)
+from .event_sequences import (
+    EVENT_LOG,
+    AppendFailedError,
+    AppendManyResult,
+    AppendResult,
+    ConcurrencyScope,
+    ConcurrencyViolation,
+    ConstraintViolation,
+    EventSequence,
+    EventSequenceNumber,
+)
+from .event_store import DEFAULT_NAMESPACE, EventStore
+from .events import AppendedEvent, Causation, EventContext, EventType, Identity, event_type
+from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
+from .projections import ProjectionBuilder, ProjectionRegistrationError, projection
+from .reactors import reactor
+from .read_models import read_model
+from .reducers import reducer
+from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
+from .token_provider import DEFAULT_TOKEN_LIFETIME_SECONDS, OAuthTokenProvider
 
 try:
     __version__ = version("cratis-chronicle")
@@ -29,20 +66,69 @@ except PackageNotFoundError:
     __version__ = "0.0.0"
 
 __all__ = [
+    "DEFAULT_TOKEN_LIFETIME_SECONDS",
+    "HttpResponse",
+    "InsecureTransportError",
+    "OAuthTokenProvider",
+    "StreamFormTransport",
+    "TlsTrust",
+    "TokenAuthorizationError",
+    "TokenError",
+    "TokenRequestError",
+    "TokenResponseError",
+    "TokenTransport",
+    "is_loopback_host",
+    "resolve_tls_trust",
+    "DEFAULT_NAMESPACE",
     "DEFAULT_PORT",
     "DEVELOPMENT_CLIENT_ID",
     "DEVELOPMENT_CLIENT_SECRET",
+    "EVENT_LOG",
     "AmbiguousAuthenticationError",
+    "AppendFailedError",
+    "AppendManyResult",
+    "AppendResult",
+    "AppendedEvent",
+    "Artifacts",
+    "Causation",
+    "ChronicleClient",
+    "ChronicleCommandError",
+    "ChronicleConnectionError",
     "ChronicleConnectionOptions",
+    "ChronicleError",
+    "ConcurrencyScope",
+    "ConcurrencyViolation",
     "ConnectionStringError",
+    "ConstraintBuilder",
+    "ConstraintViolation",
+    "EventContext",
+    "EventSequence",
+    "EventSequenceNumber",
+    "EventStore",
+    "EventType",
+    "Identity",
     "IncompleteCredentialsError",
+    "InvalidArtifactError",
     "InvalidCredentialsEncodingError",
     "InvalidHostError",
     "InvalidPortError",
     "MalformedConnectionStringError",
     "MissingHostError",
+    "ProjectionBuilder",
+    "ProjectionRegistrationError",
+    "UnknownEventTypeError",
     "UnsupportedOptionError",
     "UnsupportedSchemeError",
     "__version__",
+    "causation",
+    "concept",
+    "constraint",
+    "correlation",
+    "event_type",
+    "identity",
     "parse_connection_string",
+    "projection",
+    "reactor",
+    "read_model",
+    "reducer",
 ]

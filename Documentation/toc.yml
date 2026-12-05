@@ -1,0 +1,14 @@
+- name: Python Client
+  href: index.md
+- name: Get Started
+  href: getting-started.md
+- name: Connection Strings
+  href: connection-strings.md
+- name: Authentication and TLS
+  href: authentication-and-tls.md
+- name: Event Sources and Streams
+  href: event-sources.md
+- name: Feature Coverage
+  href: feature-coverage.md
+- name: Building the Client
+  href: client-development-guide.md

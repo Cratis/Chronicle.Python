@@ -1,0 +1,160 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""End-to-end checks against a Chronicle development kernel.
+
+Run with ``CHRONICLE_CONNECTION_STRING=chronicle://localhost:35000 pytest -m integration`` against
+``cratis/chronicle:<version>-development``. Each test uses its own event store, so tests do not share state.
+"""
+
+import asyncio
+import dataclasses
+import os
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any, TypeVar
+
+import pytest
+
+from cratis_chronicle import (
+    Artifacts,
+    ChronicleClient,
+    ConcurrencyScope,
+    ConstraintBuilder,
+    EventContext,
+    ProjectionBuilder,
+    constraint,
+    event_type,
+    projection,
+    reactor,
+    reducer,
+)
+
+CONNECTION_STRING = os.environ.get("CHRONICLE_CONNECTION_STRING")
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(not CONNECTION_STRING, reason="CHRONICLE_CONNECTION_STRING names no kernel"),
+]
+T = TypeVar("T")
+
+
+@event_type(id="it-account-opened")
+@dataclass
+class AccountOpened:
+    owner: str
+    number: str
+
+
+@event_type(id="it-money-deposited")
+@dataclass
+class MoneyDeposited:
+    amount: int
+
+
+@dataclass
+class Balance:
+    owner: str = ""
+    amount: int = 0
+
+
+@dataclass
+class AccountSummary:
+    owner: str = ""
+    deposits: int = 0
+
+
+@reducer(Balance, id="it-balance")
+class BalanceReducer:
+    def opened(self, event: AccountOpened, current: Balance | None) -> Balance:
+        return Balance(owner=event.owner)
+
+    def deposited(self, event: MoneyDeposited, current: Balance | None) -> Balance | None:
+        return dataclasses.replace(current, amount=current.amount + event.amount) if current else None
+
+
+@projection(AccountSummary, id="it-account-summary")
+class AccountSummaryProjection:
+    def define(self, builder: ProjectionBuilder) -> None:
+        builder.from_(AccountOpened).set("owner")
+        builder.from_(MoneyDeposited).increment("deposits")
+
+
+@constraint
+class UniqueAccountNumber:
+    def define(self, builder: ConstraintBuilder) -> None:
+        builder.unique("it-unique-account-number").on(AccountOpened, "number")
+
+
+@reactor(id="it-deposits")
+class Deposits:
+    received: list[tuple[str, int]] = []
+
+    def deposited(self, event: MoneyDeposited, context: EventContext) -> None:
+        Deposits.received.append((context.event_source_id, event.amount))
+
+
+ARTIFACTS = Artifacts.of(
+    [AccountOpened, MoneyDeposited, BalanceReducer, AccountSummaryProjection, UniqueAccountNumber, Deposits]
+)
+
+
+async def _eventually(read: Callable[[], Awaitable[T]], accept: Callable[[T], bool], timeout: float = 15.0) -> T:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        value = await read()
+        if accept(value) or asyncio.get_running_loop().time() > deadline:
+            return value
+        await asyncio.sleep(0.2)
+
+
+async def test_appended_events_reach_the_log_reducers_projections_and_reactors() -> None:
+    assert CONNECTION_STRING
+    async with ChronicleClient(CONNECTION_STRING, artifacts=ARTIFACTS) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+
+        opened = await store.event_log.append(account, AccountOpened("ada", uuid.uuid4().hex))
+        deposited = await store.event_log.append_many(account, [MoneyDeposited(10), MoneyDeposited(5)])
+
+        assert opened.is_success and deposited.is_success
+        assert deposited.sequence_numbers == (opened.sequence_number + 1, opened.sequence_number + 2)
+        events = await store.event_log.get_for_event_source_id(account)
+        assert [event.content for event in events] == [
+            AccountOpened("ada", events[0].content.number),
+            MoneyDeposited(10),
+            MoneyDeposited(5),
+        ]
+        assert await store.event_log.has_events_for(account)
+
+        def read(model: type[Any]) -> Callable[[], Awaitable[Any]]:
+            return lambda: store.read_models.get_instance_by_key(model, account)
+
+        assert await _eventually(read(Balance), lambda b: b is not None and b.amount == 15) == Balance("ada", 15)
+        assert await _eventually(read(AccountSummary), lambda s: s is not None and s.deposits == 2) == AccountSummary(
+            "ada", 2
+        )
+        received = await _eventually(
+            lambda: asyncio.sleep(0, [r for r in Deposits.received if r[0] == account]), lambda r: len(r) == 2
+        )
+        assert received == [(account, 10), (account, 5)]
+
+
+async def test_constraints_and_concurrency_scopes_refuse_appends() -> None:
+    assert CONNECTION_STRING
+    async with ChronicleClient(CONNECTION_STRING, artifacts=ARTIFACTS) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        number = uuid.uuid4().hex
+        account = str(uuid.uuid4())
+
+        await store.event_log.append(account, AccountOpened("ada", number))
+        duplicate = await store.event_log.append(str(uuid.uuid4()), AccountOpened("bob", number))
+        tail = await store.event_log.get_tail_sequence_number(event_source_id=account)
+        first = await store.event_log.append(account, MoneyDeposited(1), concurrency_scope=ConcurrencyScope(tail))
+        stale = await store.event_log.append(account, MoneyDeposited(1), concurrency_scope=ConcurrencyScope(tail))
+
+        assert [violation.constraint_name for violation in duplicate.constraint_violations] == [
+            "it-unique-account-number"
+        ]
+        assert first.is_success
+        assert not stale.is_success and stale.concurrency_violations

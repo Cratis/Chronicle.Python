@@ -1,0 +1,204 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""JSON serialization of events and read models.
+
+Events and read models are plain dataclasses (or classes with type-annotated attributes). On the wire Chronicle uses
+camelCase property names, like the .NET client, so ``first_name`` travels as ``firstName``. UUIDs are canonical
+strings, datetimes ISO 8601, dates and times ISO 8601, timedeltas the .NET ``[-][d.]hh:mm:ss[.fffffff]`` form,
+enums their value and :class:`decimal.Decimal` a number.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import enum
+import json
+import re
+import sys
+import types
+import typing
+import uuid
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from typing import Any, TypeVar, Union, cast, get_args, get_origin, get_type_hints
+
+from ._wire import parse_datetime
+
+__all__ = [
+    "camel_case",
+    "deserialize",
+    "format_timedelta",
+    "from_json",
+    "parse_timedelta",
+    "property_names",
+    "serialize",
+    "to_json",
+]
+
+T = TypeVar("T")
+
+_TIMESPAN = re.compile(r"^(-)?(?:(\d+)\.)?(\d+):(\d+):(\d+)(?:\.(\d+))?$")
+
+
+def camel_case(name: str) -> str:
+    """Convert a Python attribute name to the camelCase name it has on the wire: ``first_name`` -> ``firstName``."""
+    head, *rest = name.split("_")
+    if not rest:
+        return head[:1].lower() + head[1:]
+    return head[:1].lower() + head[1:] + "".join(part[:1].upper() + part[1:] for part in rest if part)
+
+
+def format_timedelta(value: timedelta) -> str:
+    """Format a timedelta in the .NET ``TimeSpan`` form, for example ``1.02:03:04.5000000``."""
+    negative = value < timedelta(0)
+    value = abs(value)
+    hours, remainder = divmod(value.seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    text = f"{hours:02}:{minutes:02}:{seconds:02}"
+    if value.days:
+        text = f"{value.days}.{text}"
+    if value.microseconds:
+        text = f"{text}.{value.microseconds:06}0"
+    return f"-{text}" if negative else text
+
+
+def parse_timedelta(value: str) -> timedelta:
+    """Parse the .NET ``TimeSpan`` form written by :func:`format_timedelta`."""
+    match = _TIMESPAN.match(value.strip())
+    if match is None:
+        raise ValueError(f"'{value}' is not a duration in the [-][d.]hh:mm:ss[.fffffff] form")
+    sign, days, hours, minutes, seconds, fraction = match.groups()
+    result = timedelta(
+        days=int(days or 0),
+        hours=int(hours),
+        minutes=int(minutes),
+        seconds=int(seconds),
+        microseconds=int((fraction or "0")[:6].ljust(6, "0")),
+    )
+    return -result if sign else result
+
+
+def _fields(cls: type) -> dict[str, Any]:
+    """The serialized attributes of ``cls`` and their types, in declaration order."""
+    hints = get_type_hints(cls)
+    if dataclasses.is_dataclass(cls):
+        return {field.name: hints.get(field.name, Any) for field in dataclasses.fields(cls) if field.init}
+    return {
+        name: hint
+        for name, hint in hints.items()
+        if not name.startswith("_") and get_origin(hint) is not typing.ClassVar
+    }
+
+
+def property_names(cls: type) -> dict[str, str]:
+    """Map the attribute names of ``cls`` to their wire names."""
+    return {name: camel_case(name) for name in _fields(cls)}
+
+
+def serialize(value: Any) -> Any:
+    """Convert a value into JSON-compatible Python values, applying the wire conventions."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, enum.Enum):
+        return serialize(value.value)
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, Decimal):
+        return float(value) if value != value.to_integral_value() else int(value)
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, timedelta):
+        return format_timedelta(value)
+    if isinstance(value, dict):
+        return {str(serialize(key)): serialize(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [serialize(item) for item in value]
+    if dataclasses.is_dataclass(value) or hasattr(type(value), "__annotations__"):
+        cls = type(value)
+        if hasattr(cls, "__concept__"):
+            return serialize(value.value)
+        return {camel_case(name): serialize(getattr(value, name, None)) for name in _fields(cls)}
+    raise TypeError(f"Values of type '{type(value).__qualname__}' cannot be serialized")
+
+
+def to_json(value: Any) -> str:
+    """Serialize a value to a JSON string. See :func:`serialize`."""
+    return json.dumps(serialize(value), separators=(",", ":"))
+
+
+def _is_union(origin: Any) -> bool:
+    return origin is Union or (sys.version_info >= (3, 10) and origin is types.UnionType)
+
+
+def deserialize(target: Any, data: Any) -> Any:
+    """Convert JSON-compatible data into an instance of ``target``, the reverse of :func:`serialize`."""
+    if target is Any or target is object:
+        return data
+    origin = get_origin(target)
+    if _is_union(origin):
+        arguments = [argument for argument in get_args(target) if argument is not type(None)]
+        if data is None:
+            return None
+        return deserialize(arguments[0], data) if len(arguments) == 1 else data
+    if data is None:
+        return None
+    if origin in (list, set, frozenset, tuple) or target in (list, set, frozenset, tuple):
+        item_arguments = get_args(target)
+        item_type = item_arguments[0] if item_arguments else Any
+        items = [deserialize(item_type, item) for item in data]
+        container = origin or target
+        return items if container is list else container(items)
+    if origin is dict or target is dict:
+        dict_arguments = get_args(target)
+        value_type = dict_arguments[1] if len(dict_arguments) == 2 else Any
+        return {key: deserialize(value_type, item) for key, item in data.items()}
+    if origin is not None:
+        return data
+    if not isinstance(target, type):
+        return data
+    if issubclass(target, enum.Enum):
+        return target(data)
+    if target is bool or target is str:
+        return target(data)
+    if target is int:
+        return int(data)
+    if target is float:
+        return float(data)
+    if target is Decimal:
+        return Decimal(str(data))
+    if target is uuid.UUID:
+        return uuid.UUID(str(data))
+    if target is datetime:
+        return parse_datetime(str(data))
+    if target is date:
+        return date.fromisoformat(str(data)[:10])
+    if target is time:
+        return time.fromisoformat(str(data))
+    if target is timedelta:
+        return parse_timedelta(str(data))
+    concept_type = getattr(target, "__concept__", None)
+    if concept_type is not None:
+        return cast(Any, target)(deserialize(concept_type, data))
+    if isinstance(data, dict):
+        values = {
+            name: deserialize(hint, data[camel_case(name)])
+            for name, hint in _fields(target).items()
+            if camel_case(name) in data
+        }
+        if dataclasses.is_dataclass(target):
+            return target(**values)
+        instance = target.__new__(target)
+        for name, item in values.items():
+            setattr(instance, name, item)
+        return instance
+    return data
+
+
+def from_json(target: type[T], text: str) -> T:
+    """Deserialize a JSON string into an instance of ``target``. See :func:`deserialize`."""
+    return cast(T, deserialize(target, json.loads(text)))

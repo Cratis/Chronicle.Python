@@ -43,3 +43,4 @@ jobs:
             !.github/instructions/**
             !.github/prompts/**
             !.github/skills/**
+            !Documentation/client-snippets/**

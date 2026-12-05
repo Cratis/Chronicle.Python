@@ -1,0 +1,475 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""Appending events to, and reading them from, event sequences such as the event log."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Protocol
+
+from cratis_chronicle_contracts import sequences_pb2, sequences_pb2_grpc
+
+from ._wire import (
+    ensure_command_succeeded,
+    ensure_query_succeeded,
+    format_datetime,
+    from_bcl_guid,
+    parse_datetime,
+    to_bcl_guid,
+)
+from .connection import ChronicleConnection
+from .correlation import current_causation, current_correlation_id, current_identity
+from .errors import ChronicleError
+from .event_types import EventTypes
+from .events import (
+    AppendedEvent,
+    Causation,
+    EventContext,
+    EventObservationState,
+    EventType,
+    Identity,
+    event_type_of,
+)
+from .serialization import deserialize, to_json
+
+__all__ = [
+    "EVENT_LOG",
+    "AppendFailedError",
+    "AppendManyResult",
+    "AppendResult",
+    "ConcurrencyScope",
+    "ConcurrencyViolation",
+    "ConstraintViolation",
+    "EventSequence",
+    "EventSequenceNumber",
+]
+
+EVENT_LOG = "event-log"
+"""The id of the event log, the default event sequence of every event store."""
+
+
+class EventSequenceNumber:
+    """Well-known sequence numbers. Sequence numbers are plain ``int`` values starting at :attr:`FIRST`."""
+
+    FIRST = 0
+    UNAVAILABLE = 2**64 - 1
+    """No sequence number, for example the tail of an empty sequence. Also disables a concurrency check."""
+    MAX = 2**64 - 3
+
+
+@dataclass(frozen=True, slots=True)
+class ConcurrencyScope:
+    """The optimistic concurrency check for an append.
+
+    The append is refused with a :class:`ConcurrencyViolation` when an event matching the scope was appended after
+    ``sequence_number``, typically the tail the caller read before deciding to append. Narrow the scope with the event
+    source, stream or event types; ``expects_no_matching_event`` requires that nothing matching the scope exists yet.
+    """
+
+    sequence_number: int = EventSequenceNumber.UNAVAILABLE
+    event_source_id: bool = True
+    event_source_type: str | None = None
+    event_stream_type: str | None = None
+    event_stream_id: str | None = None
+    event_types: tuple[type, ...] = ()
+    expects_no_matching_event: bool = False
+
+    def _to_contract(self) -> sequences_pb2.ConcurrencyScope:
+        return sequences_pb2.ConcurrencyScope(
+            SequenceNumber=self.sequence_number,
+            EventSourceId=self.event_source_id,
+            EventSourceType=self.event_source_type or "",
+            EventStreamType=self.event_stream_type or "",
+            EventStreamId=self.event_stream_id or "",
+            EventTypes=[_event_type_contract(event_type_of(cls)) for cls in self.event_types],
+            ExpectsNoMatchingEvent=self.expects_no_matching_event,
+        )
+
+
+_NO_CONCURRENCY = sequences_pb2.ConcurrencyScope(SequenceNumber=EventSequenceNumber.UNAVAILABLE)
+
+
+@dataclass(frozen=True, slots=True)
+class ConstraintViolation:
+    """An append broke a constraint, for example a unique value."""
+
+    event_type_id: str
+    sequence_number: int
+    constraint_name: str
+    message: str
+    details: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ConcurrencyViolation:
+    """An append's :class:`ConcurrencyScope` no longer held."""
+
+    event_source_id: str
+    expected_sequence_number: int
+    actual_sequence_number: int
+
+
+@dataclass(frozen=True, slots=True)
+class AppendResult:
+    """The outcome of appending one event."""
+
+    correlation_id: uuid.UUID
+    sequence_number: int
+    constraint_violations: tuple[ConstraintViolation, ...] = ()
+    concurrency_violations: tuple[ConcurrencyViolation, ...] = ()
+    errors: tuple[str, ...] = ()
+
+    @property
+    def is_success(self) -> bool:
+        """Whether the event was appended."""
+        return not (self.constraint_violations or self.concurrency_violations or self.errors)
+
+    def raise_if_failed(self) -> AppendResult:
+        """Raise :class:`AppendFailedError` unless the append succeeded; returns ``self`` for chaining."""
+        if not self.is_success:
+            raise AppendFailedError(self)
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class AppendManyResult:
+    """The outcome of appending several events in one transaction."""
+
+    correlation_id: uuid.UUID
+    sequence_numbers: tuple[int, ...]
+    constraint_violations: tuple[ConstraintViolation, ...] = ()
+    concurrency_violations: tuple[ConcurrencyViolation, ...] = ()
+    errors: tuple[str, ...] = ()
+
+    @property
+    def is_success(self) -> bool:
+        """Whether every event was appended."""
+        return not (self.constraint_violations or self.concurrency_violations or self.errors)
+
+    def raise_if_failed(self) -> AppendManyResult:
+        """Raise :class:`AppendFailedError` unless the append succeeded; returns ``self`` for chaining."""
+        if not self.is_success:
+            raise AppendFailedError(self)
+        return self
+
+
+class AppendFailedError(ChronicleError):
+    """An append was refused by a constraint, a concurrency check or an error."""
+
+    def __init__(self, result: AppendResult | AppendManyResult) -> None:
+        self.result = result
+        reasons = [violation.message for violation in result.constraint_violations]
+        reasons += [
+            f"concurrency violation for '{violation.event_source_id}' (expected {violation.expected_sequence_number}, "
+            f"was {violation.actual_sequence_number})"
+            for violation in result.concurrency_violations
+        ]
+        reasons += list(result.errors)
+        super().__init__(f"The append failed: {'; '.join(reasons)}")
+
+
+def _event_type_contract(descriptor: EventType) -> sequences_pb2.EventType:
+    return sequences_pb2.EventType(Id=descriptor.id, Generation=descriptor.generation, Tombstone=descriptor.tombstone)
+
+
+def _causation_contract(link: Causation) -> sequences_pb2.Causation:
+    return sequences_pb2.Causation(
+        Occurred=sequences_pb2.SerializableDateTimeOffset(Value=format_datetime(link.occurred)),
+        Type=link.type,
+        Properties=link.properties,
+    )
+
+
+def _identity_contract(identity: Identity) -> sequences_pb2.Identity:
+    contract = sequences_pb2.Identity(Subject=identity.subject, Name=identity.name, UserName=identity.user_name)
+    if identity.on_behalf_of is not None:
+        contract.OnBehalfOf.CopyFrom(_identity_contract(identity.on_behalf_of))
+    return contract
+
+
+class _IdentityContract(Protocol):
+    Subject: str
+    Name: str
+    UserName: str
+
+    def HasField(self, name: str) -> bool: ...  # noqa: N802 - protobuf API
+
+    @property
+    def OnBehalfOf(self) -> Any: ...  # noqa: N802 - generated contract naming
+
+
+def identity_from_contract(contract: _IdentityContract) -> Identity:
+    on_behalf_of = identity_from_contract(contract.OnBehalfOf) if contract.HasField("OnBehalfOf") else None
+    return Identity(contract.Subject, contract.Name, contract.UserName, on_behalf_of)
+
+
+def event_context_from_contract(contract: Any, event_store: str = "", namespace: str = "") -> EventContext:
+    """Convert the ``EventContext`` message of any service into an :class:`EventContext`."""
+    correlation_id = from_bcl_guid(contract.CorrelationId) if contract.HasField("CorrelationId") else None
+    return EventContext(
+        event_type=EventType(contract.EventType.Id, contract.EventType.Generation or 1, contract.EventType.Tombstone),
+        event_source_id=contract.EventSourceId,
+        sequence_number=contract.SequenceNumber,
+        occurred=parse_datetime(contract.Occurred.Value),
+        event_store=getattr(contract, "EventStore", "") or event_store,
+        namespace=getattr(contract, "Namespace", "") or namespace,
+        event_source_type=contract.EventSourceType,
+        event_stream_type=contract.EventStreamType,
+        event_stream_id=contract.EventStreamId,
+        correlation_id=correlation_id,
+        causation=tuple(
+            Causation(
+                type=link.Type,
+                occurred=parse_datetime(link.Occurred.Value) or datetime.min,
+                properties=dict(link.Properties),
+            )
+            for link in contract.Causation
+        ),
+        caused_by=identity_from_contract(contract.CausedBy) if contract.HasField("CausedBy") else None,
+        tags=tuple(contract.Tags),
+        subject=contract.Subject,
+        observation_state=EventObservationState(int(contract.ObservationState)),
+    )
+
+
+def _constraint_violations(violations: Iterable[Any]) -> tuple[ConstraintViolation, ...]:
+    return tuple(
+        ConstraintViolation(
+            event_type_id=violation.EventTypeId,
+            sequence_number=violation.SequenceNumber,
+            constraint_name=violation.ConstraintName,
+            message=violation.Message,
+            details=dict(violation.Details),
+        )
+        for violation in violations
+    )
+
+
+def _concurrency_violation(violation: Any) -> ConcurrencyViolation:
+    return ConcurrencyViolation(
+        event_source_id=violation.EventSourceId,
+        expected_sequence_number=violation.ExpectedSequenceNumber,
+        actual_sequence_number=violation.ActualSequenceNumber,
+    )
+
+
+class EventSequence:
+    """An event sequence in one event store and namespace. :attr:`EventStore.event_log` is the most used one."""
+
+    def __init__(
+        self,
+        connection: ChronicleConnection,
+        event_types: EventTypes,
+        event_store: str,
+        namespace: str,
+        event_sequence_id: str = EVENT_LOG,
+    ) -> None:
+        self._connection = connection
+        self._event_types = event_types
+        self._event_store = event_store
+        self._namespace = namespace
+        self.id = event_sequence_id
+
+    def __repr__(self) -> str:
+        return f"EventSequence(id='{self.id}', event_store='{self._event_store}', namespace='{self._namespace}')"
+
+    @property
+    def _stub(self) -> sequences_pb2_grpc.EventSequencesStub:
+        return self._connection.stub(sequences_pb2_grpc.EventSequencesStub)
+
+    async def append(
+        self,
+        event_source_id: str | uuid.UUID,
+        event: object,
+        *,
+        event_source_type: str | None = None,
+        event_stream_type: str | None = None,
+        event_stream_id: str | None = None,
+        tags: Sequence[str] = (),
+        concurrency_scope: ConcurrencyScope | None = None,
+        occurred: datetime | None = None,
+        subject: str | None = None,
+    ) -> AppendResult:
+        """Append one event for an event source.
+
+        Returns the :class:`AppendResult`; a refused append is reported in the result, not raised. Call
+        :meth:`AppendResult.raise_if_failed` to turn a refusal into an exception.
+        """
+        source_id = str(event_source_id)
+        request = sequences_pb2.AppendRequest(
+            EventStore=self._event_store,
+            Namespace=self._namespace,
+            EventSequenceId=self.id,
+            EventSourceId=source_id,
+            EventSourceType=event_source_type or "",
+            EventStreamType=event_stream_type or "",
+            EventStreamId=event_stream_id or "",
+            EventType=_event_type_contract(event_type_of(event)),
+            Content=to_json(event),
+            CorrelationId=to_bcl_guid(current_correlation_id()),
+            Tags=list(tags),
+            Subject=subject or source_id,
+            Causation=[_causation_contract(link) for link in current_causation()],
+            CausedBy=_identity_contract(current_identity()),
+            ConcurrencyScope=concurrency_scope._to_contract() if concurrency_scope else _NO_CONCURRENCY,
+        )
+        if occurred is not None:
+            request.Occurred.Value = format_datetime(occurred)
+        result = await self._stub.Append(request)
+        ensure_command_succeeded(result, "append an event")
+        response = result.Response
+        violation = response.ConcurrencyViolation
+        return AppendResult(
+            correlation_id=from_bcl_guid(response.CorrelationId),
+            sequence_number=response.SequenceNumber,
+            constraint_violations=_constraint_violations(response.ConstraintViolations),
+            concurrency_violations=(_concurrency_violation(violation),) if response.HasConcurrencyViolations else (),
+            errors=tuple(response.Errors),
+        )
+
+    async def append_many(
+        self,
+        event_source_id: str | uuid.UUID,
+        events: Sequence[object],
+        *,
+        tags: Sequence[str] = (),
+        concurrency_scope: ConcurrencyScope | None = None,
+        occurred: datetime | None = None,
+    ) -> AppendManyResult:
+        """Append several events for one event source in a single transaction: all of them are appended, or none."""
+        source_id = str(event_source_id)
+        request = sequences_pb2.AppendManyRequest(
+            EventStore=self._event_store,
+            Namespace=self._namespace,
+            EventSequenceId=self.id,
+            EventSourceId=source_id,
+            Events=[
+                sequences_pb2.EventToAppend(
+                    EventType=_event_type_contract(event_type_of(event)), Content=to_json(event), Subject=source_id
+                )
+                for event in events
+            ],
+            CorrelationId=to_bcl_guid(current_correlation_id()),
+            Tags=list(tags),
+            Causation=[_causation_contract(link) for link in current_causation()],
+            CausedBy=_identity_contract(current_identity()),
+            ConcurrencyScope=concurrency_scope._to_contract() if concurrency_scope else _NO_CONCURRENCY,
+        )
+        if occurred is not None:
+            request.Occurred.Value = format_datetime(occurred)
+        result = await self._stub.AppendMany(request)
+        ensure_command_succeeded(result, "append events")
+        response = result.Response
+        return AppendManyResult(
+            correlation_id=from_bcl_guid(response.CorrelationId),
+            sequence_numbers=tuple(response.SequenceNumbers),
+            constraint_violations=_constraint_violations(response.ConstraintViolations),
+            concurrency_violations=tuple(_concurrency_violation(v) for v in response.ConcurrencyViolations),
+            errors=tuple(response.Errors),
+        )
+
+    async def get_for_event_source_id(
+        self,
+        event_source_id: str | uuid.UUID,
+        *,
+        event_types: Iterable[type] = (),
+        event_source_type: str | None = None,
+        event_stream_type: str | None = None,
+        event_stream_id: str | None = None,
+    ) -> list[AppendedEvent]:
+        """All events for an event source, optionally only of the given event types, in sequence order."""
+        result = await self._stub.ForEventSourceIdAndEventTypes(
+            sequences_pb2.ForEventSourceIdAndEventTypesRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                EventSequenceId=self.id,
+                EventSourceId=str(event_source_id),
+                EventTypeIds=_join_event_type_ids(event_types),
+                EventSourceType=event_source_type or "",
+                EventStreamType=event_stream_type or "",
+                EventStreamId=event_stream_id or "",
+            )
+        )
+        ensure_query_succeeded(result, "get events for an event source")
+        return [self._appended_event(event) for event in result.Data]
+
+    async def get_from(
+        self,
+        sequence_number: int = EventSequenceNumber.FIRST,
+        *,
+        event_source_id: str | uuid.UUID | None = None,
+        event_types: Iterable[type] = (),
+    ) -> list[AppendedEvent]:
+        """Events from a sequence number on, optionally for one event source and only of the given event types."""
+        result = await self._stub.FromSequenceNumber(
+            sequences_pb2.FromSequenceNumberRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                EventSequenceId=self.id,
+                FromEventSequenceNumber=sequence_number,
+                EventSourceId=str(event_source_id) if event_source_id is not None else "",
+                EventTypeIds=_join_event_type_ids(event_types),
+            )
+        )
+        ensure_query_succeeded(result, "get events")
+        return [self._appended_event(event) for event in result.Data]
+
+    async def has_events_for(self, event_source_id: str | uuid.UUID) -> bool:
+        """Whether any event was appended for an event source."""
+        result = await self._stub.HasEventsForEventSourceId(
+            sequences_pb2.HasEventsForEventSourceIdRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                EventSequenceId=self.id,
+                EventSourceId=str(event_source_id),
+            )
+        )
+        ensure_query_succeeded(result, "check for events")
+        return bool(result.Data.HasEvents)
+
+    async def get_tail_sequence_number(
+        self,
+        *,
+        event_source_id: str | uuid.UUID | None = None,
+        event_types: Iterable[type] = (),
+        event_source_type: str | None = None,
+        event_stream_type: str | None = None,
+        event_stream_id: str | None = None,
+    ) -> int:
+        """The sequence number of the last matching event, or :attr:`EventSequenceNumber.UNAVAILABLE` when none."""
+        result = await self._stub.TailSequenceNumber(
+            sequences_pb2.TailSequenceNumberRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                EventSequenceId=self.id,
+                EventSourceId=str(event_source_id) if event_source_id is not None else "",
+                EventTypeIds=_join_event_type_ids(event_types),
+                EventSourceType=event_source_type or "",
+                EventStreamType=event_stream_type or "",
+                EventStreamId=event_stream_id or "",
+            )
+        )
+        ensure_query_succeeded(result, "get the tail sequence number")
+        return int(result.Data.SequenceNumber)
+
+    def _appended_event(self, contract: Any) -> AppendedEvent:
+        context = event_context_from_contract(contract.Context, self._event_store, self._namespace)
+        return AppendedEvent(context, deserialize_event(self._event_types, context.event_type.id, contract.Content))
+
+
+def deserialize_event(event_types: EventTypes, event_type_id: str, content: str) -> Any:
+    """Deserialize event content into its registered class, or into plain JSON values when the type is unknown."""
+    import json
+
+    data = json.loads(content) if content else {}
+    cls = event_types.type_for(event_type_id)
+    return deserialize(cls, data) if cls is not None else data
+
+
+def _join_event_type_ids(event_types: Iterable[type]) -> str:
+    # The kernel takes filter event types as one comma-joined string, not a repeated field.
+    return ",".join(event_type_of(cls).id for cls in event_types)
