@@ -1,0 +1,73 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""The client artifacts of an application: event types, reactors, reducers, projections and constraints.
+
+Every decorator records the class it decorates, so :meth:`Artifacts.discover` finds what is imported, and can import
+whole packages first. Pass an explicit :class:`Artifacts` to the client to register exactly what you list instead.
+"""
+
+from __future__ import annotations
+
+import importlib
+import pkgutil
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+
+from .constraints import registered_constraints
+from .events import registered_event_types
+from .projections import registered_projections
+from .reactors import registered_reactors
+from .reducers import registered_reducers
+
+__all__ = ["Artifacts", "InstanceFactory"]
+
+InstanceFactory = Callable[[type], object]
+"""Creates the instance of a reactor, reducer, projection or constraint class; plugs in a container."""
+
+
+@dataclass(frozen=True)
+class Artifacts:
+    """The artifacts an event store registers with the kernel when it is first used."""
+
+    event_types: tuple[type, ...] = ()
+    reactors: tuple[type, ...] = ()
+    reducers: tuple[type, ...] = ()
+    projections: tuple[type, ...] = ()
+    constraints: tuple[type, ...] = ()
+    instance_factory: InstanceFactory = field(default=lambda cls: cls())
+
+    @classmethod
+    def discover(cls, *packages: str, instance_factory: InstanceFactory | None = None) -> Artifacts:
+        """Import every module of ``packages``, then collect every decorated class imported so far."""
+        for package in packages:
+            _import_package(package)
+        return cls(
+            event_types=tuple(registered_event_types()),
+            reactors=tuple(registered_reactors()),
+            reducers=tuple(registered_reducers()),
+            projections=tuple(registered_projections()),
+            constraints=tuple(registered_constraints()),
+            **({"instance_factory": instance_factory} if instance_factory else {}),
+        )
+
+    @classmethod
+    def of(cls, artifacts: Iterable[type], *, instance_factory: InstanceFactory | None = None) -> Artifacts:
+        """Sort a list of decorated classes into their kinds."""
+        items = list(artifacts)
+        events, reactors, reducers = registered_event_types(), registered_reactors(), registered_reducers()
+        projections, constraints = registered_projections(), set(registered_constraints())
+        return cls(
+            event_types=tuple(item for item in items if item in events),
+            reactors=tuple(item for item in items if item in reactors),
+            reducers=tuple(item for item in items if item in reducers),
+            projections=tuple(item for item in items if item in projections),
+            constraints=tuple(item for item in items if item in constraints),
+            **({"instance_factory": instance_factory} if instance_factory else {}),
+        )
+
+
+def _import_package(name: str) -> None:
+    package = importlib.import_module(name)
+    for module in pkgutil.walk_packages(getattr(package, "__path__", []), prefix=f"{name}."):
+        importlib.import_module(module.name)

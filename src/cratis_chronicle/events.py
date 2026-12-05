@@ -1,0 +1,168 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""Event types and the context an appended event carries."""
+
+from __future__ import annotations
+
+import enum
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, TypeVar, overload
+
+from .errors import UnknownEventTypeError
+
+__all__ = [
+    "AppendedEvent",
+    "Causation",
+    "EventContext",
+    "EventObservationState",
+    "EventType",
+    "Identity",
+    "event_type",
+    "event_type_of",
+    "is_event_type",
+    "registered_event_types",
+]
+
+C = TypeVar("C", bound=type)
+
+_EVENT_TYPE_ATTRIBUTE = "__chronicle_event_type__"
+_REGISTERED: dict[type, EventType] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class EventType:
+    """The identity of an event type: its id and generation."""
+
+    id: str
+    generation: int = 1
+    tombstone: bool = False
+
+    def __str__(self) -> str:
+        return f"{self.id}+{self.generation}"
+
+
+@overload
+def event_type(cls: C, /) -> C: ...
+
+
+@overload
+def event_type(*, id: str | None = None, generation: int = 1, tombstone: bool = False) -> Callable[[C], C]: ...
+
+
+def event_type(
+    cls: C | None = None, /, *, id: str | None = None, generation: int = 1, tombstone: bool = False
+) -> C | Callable[[C], C]:
+    """Declare a class as a Chronicle event type.
+
+    The id defaults to the class name, like ``[EventType]`` in the .NET client::
+
+        @event_type
+        @dataclass
+        class BookAdded:
+            title: str
+
+        @event_type(id="book-removed", generation=2)
+        @dataclass
+        class BookRemoved:
+            reason: str
+    """
+    if generation < 1:
+        raise ValueError("An event type generation starts at 1")
+
+    def decorate(target: C) -> C:
+        descriptor = EventType(id or target.__name__, generation, tombstone)
+        setattr(target, _EVENT_TYPE_ATTRIBUTE, descriptor)
+        _REGISTERED[target] = descriptor
+        return target
+
+    return decorate(cls) if cls is not None else decorate
+
+
+def is_event_type(cls: object) -> bool:
+    """Whether ``cls`` was decorated with :func:`event_type`."""
+    return isinstance(cls, type) and _EVENT_TYPE_ATTRIBUTE in cls.__dict__
+
+
+def event_type_of(event_or_class: object) -> EventType:
+    """The :class:`EventType` of an event class or instance.
+
+    Raises:
+        UnknownEventTypeError: The class is not decorated with :func:`event_type`.
+    """
+    cls = event_or_class if isinstance(event_or_class, type) else type(event_or_class)
+    descriptor = cls.__dict__.get(_EVENT_TYPE_ATTRIBUTE)
+    if descriptor is None:
+        raise UnknownEventTypeError(cls)
+    return descriptor  # type: ignore[no-any-return]
+
+
+def registered_event_types() -> dict[type, EventType]:
+    """Every class decorated with :func:`event_type` that has been imported so far."""
+    return dict(_REGISTERED)
+
+
+class EventObservationState(enum.IntEnum):
+    """How an observer receives an event."""
+
+    NONE = 0
+    INITIAL = 1
+    REPLAY = 2
+
+
+@dataclass(frozen=True, slots=True)
+class Identity:
+    """Who caused an event."""
+
+    subject: str = ""
+    name: str = ""
+    user_name: str = ""
+    on_behalf_of: Identity | None = None
+
+
+SYSTEM_IDENTITY = Identity(subject="[system]", name="[system]", user_name="[system]")
+
+
+@dataclass(frozen=True, slots=True)
+class Causation:
+    """One link in the chain of what caused an event."""
+
+    type: str
+    occurred: datetime
+    properties: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class EventContext:
+    """The metadata of an appended event."""
+
+    event_type: EventType
+    event_source_id: str
+    sequence_number: int
+    occurred: datetime | None = None
+    event_store: str = ""
+    namespace: str = ""
+    event_source_type: str = ""
+    event_stream_type: str = ""
+    event_stream_id: str = ""
+    correlation_id: uuid.UUID | None = None
+    causation: tuple[Causation, ...] = ()
+    caused_by: Identity | None = None
+    tags: tuple[str, ...] = ()
+    subject: str = ""
+    observation_state: EventObservationState = EventObservationState.NONE
+
+
+@dataclass(frozen=True, slots=True)
+class AppendedEvent:
+    """An event read back from an event sequence: its context and its deserialized content.
+
+    ``content`` is an instance of the event class when the event type is known to this process, and the raw
+    JSON-compatible value otherwise.
+    """
+
+    context: EventContext
+    content: Any

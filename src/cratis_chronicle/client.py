@@ -1,0 +1,101 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""The Chronicle client."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from types import TracebackType
+
+from .artifacts import Artifacts
+from .connection import ChronicleConnection
+from .connection_string import ChronicleConnectionOptions, parse_connection_string
+from .errors import ChronicleConnectionError
+from .event_store import DEFAULT_NAMESPACE, EventStore
+
+__all__ = ["ChronicleClient"]
+
+
+class ChronicleClient:
+    """The entry point to Chronicle: one connection to a kernel, and the event stores used through it.
+
+    Use it as an async context manager::
+
+        async with ChronicleClient("chronicle://localhost:35000") as client:
+            store = await client.get_event_store("library")
+            await store.event_log.append(book_id, BookAdded(title="Dune"))
+
+    By default every event type, reactor, reducer, projection and constraint decorated in an imported module is
+    registered when an event store is first used. Pass ``artifacts`` to choose them yourself, for example
+    ``Artifacts.discover("library")`` to import a package first.
+    """
+
+    def __init__(
+        self,
+        connection: str | ChronicleConnectionOptions = "chronicle://localhost:35000",
+        *,
+        artifacts: Artifacts | None = None,
+        root_certificates: bytes | None = None,
+        registrant: str | None = None,
+        connect_timeout: float = 30.0,
+    ) -> None:
+        options = parse_connection_string(connection) if isinstance(connection, str) else connection
+        self._connection = ChronicleConnection(options, root_certificates=root_certificates)
+        self._artifacts = artifacts
+        self._registrant = registrant if registrant is not None else _program_name()
+        self._connect_timeout = connect_timeout
+        self._event_stores: dict[tuple[str, str], EventStore] = {}
+        self._lock = asyncio.Lock()
+        self._connected = False
+
+    @property
+    def options(self) -> ChronicleConnectionOptions:
+        """The options the client connects with. The client secret is redacted from their ``repr``."""
+        return self._connection.options
+
+    async def connect(self) -> None:
+        """Connect to the kernel. Called by ``async with``; calling it again does nothing."""
+        if not self._connected:
+            await self._connection.open(timeout=self._connect_timeout)
+            self._connected = True
+
+    async def close(self) -> None:
+        """Stop every reactor and reducer and close the connection."""
+        for store in self._event_stores.values():
+            await store.stop()
+        self._event_stores.clear()
+        await self._connection.close()
+        self._connected = False
+
+    async def __aenter__(self) -> ChronicleClient:
+        await self.connect()
+        return self
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
+    ) -> None:
+        await self.close()
+
+    async def get_event_store(self, name: str, namespace: str = DEFAULT_NAMESPACE) -> EventStore:
+        """The event store ``name`` in ``namespace``, created on the kernel if needed, with the artifacts registered."""
+        if not self._connected:
+            raise ChronicleConnectionError(
+                "Connect the client first, for example with 'async with ChronicleClient(...)'"
+            )
+        key = (name, namespace)
+        async with self._lock:
+            store = self._event_stores.get(key)
+            if store is None:
+                store = EventStore(self._connection, name, namespace, registrant=self._registrant)
+                await store.ensure()
+                await store.register(self._artifacts if self._artifacts is not None else Artifacts.discover())
+                self._event_stores[key] = store
+            return store
+
+
+def _program_name() -> str:
+    main = sys.modules.get("__main__")
+    path = getattr(main, "__file__", None) or sys.argv[0] if sys.argv else ""
+    return str(path).rsplit("/", 1)[-1] or "python"

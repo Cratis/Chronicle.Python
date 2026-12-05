@@ -13,8 +13,8 @@ Thank you for helping build the Python client for Chronicle.
 
 ## Local setup
 
-You need Python 3.10 or newer and Git. The install downloads the generated contracts wheel from a Chronicle GitHub
-release, so it needs network access to GitHub release assets. Docker is needed only for work that talks to a local
+You need Python 3.10 or newer and Git. The install builds the generated contracts from the Chronicle repository on
+GitHub, so it needs network access to GitHub. Docker is needed only for work that talks to a local
 Chronicle kernel; see the [client development guide](Documentation/client-development-guide.md#local-kernel).
 
 ```shell

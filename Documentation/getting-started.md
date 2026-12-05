@@ -1,23 +1,206 @@
 # Getting started
 
-If you need to append, read, or subscribe to events in an application today, choose one of the other
-Cratis Chronicle clients listed below. Chronicle.Python is a scaffold: its parser can tell you which endpoint a
-connection string describes, but the package cannot connect to it. The
-[initial authenticated append milestone](https://github.com/Cratis/Chronicle.Python/issues/4) tracks the first append.
+Chronicle.Python is the experimental, async-first Python client for Cratis Chronicle. You describe events as
+dataclasses, append them to the event log, and let reducers, projections and reactors build read models and side
+effects from them. The API can still change without notice, and nothing is published to PyPI yet.
 
-## What works today
+The snippets below are excerpts of [`Samples/library`](../Samples/library/main.py), which runs all of them
+against a local kernel.
 
-| You want to… | Status |
-| --- | --- |
-| `pip install cratis-chronicle` from PyPI | Not possible. No package is published |
-| Connect to Chronicle and append events from Python | Not possible through this package yet. It exposes `__version__` and a connection-string parser that opens no connection |
-| Parse a `chronicle://` connection string | Supported. See [Connection strings](connection-strings.md) |
-| Build the client from source and run its checks | Supported. See [Development setup](../README.md#development-setup) |
-| Use Chronicle from another language now | Use the [.NET](https://github.com/Cratis/Chronicle), [TypeScript](https://github.com/Cratis/Chronicle.TypeScript), [Kotlin/Java](https://github.com/Cratis/Chronicle.Kotlin), or [Elixir](https://github.com/Cratis/Chronicle.Elixir) client |
+## Install
 
-## Contribute
+You need Python 3.10 or newer and Git. Install from a checkout, as in the [development setup](../README.md#development-setup).
+The generated contracts (`cratis-chronicle-contracts`) are installed straight from the
+[Chronicle repository](https://github.com/Cratis/Chronicle/tree/main/Source/Clients/Python); their build generates the
+gRPC stubs, so the install needs network access to GitHub.
 
-To work on the Python client, follow [Building the Chronicle Python client](client-development-guide.md).
-Its probe uses the generated contracts directly to check authentication and gRPC against a local kernel.
-It is a contributor diagnostic, not an application example. See the [contribution guide](../CONTRIBUTING.md)
-for the checks to run before submitting a change.
+## Run a kernel
+
+```shell
+docker run --rm -p 127.0.0.1:35000:35000 cratis/chronicle:latest-development
+```
+
+The development image accepts the development client credentials that a connection string without credentials uses,
+and presents a self-signed certificate the client trusts by default (`skipTlsValidation=true`). Everything is lost
+when the container stops. See [Connection strings](connection-strings.md) for the grammar.
+
+## Events
+
+An event is a class decorated with `@event_type`, usually a dataclass. The event type id defaults to the class name
+and the generation to 1:
+
+```python
+from dataclasses import dataclass
+
+from cratis_chronicle import event_type
+
+
+@event_type
+@dataclass
+class BookAdded:
+    title: str
+    author: str
+    isbn: str
+
+
+@event_type(id="book-borrowed", generation=1)
+@dataclass
+class BookBorrowed:
+    borrower: str
+```
+
+Attributes travel camelCased (`first_name` becomes `firstName`), like the .NET client writes them. UUIDs,
+datetimes, dates, times, timedeltas, decimals, enums, lists, dicts, nested dataclasses and concepts are supported.
+A concept is a single-value dataclass decorated with `@concept`; it travels as the value it wraps.
+
+## Connect and append
+
+```python
+import asyncio
+import uuid
+
+from cratis_chronicle import ChronicleClient
+
+
+async def main() -> None:
+    async with ChronicleClient("chronicle://localhost:35000") as client:
+        store = await client.get_event_store("library")
+        book_id = uuid.uuid4()
+
+        result = await store.event_log.append(book_id, BookAdded("Dune", "Frank Herbert", "978-0441013593"))
+        result.raise_if_failed()
+
+        for event in await store.event_log.get_for_event_source_id(book_id):
+            print(event.context.sequence_number, event.content)
+
+
+asyncio.run(main())
+```
+
+`get_event_store` creates the event store and namespace (`Default` unless you name another) and registers the
+artifacts: by default every decorated class in an imported module. Pass `artifacts=Artifacts.discover("library")` to
+import a package first, or `Artifacts.of([...])` to list exactly what to register.
+
+An append that breaks a constraint or a concurrency scope is reported on the result rather than raised:
+check `result.is_success`, inspect `constraint_violations` and `concurrency_violations`, or call
+`raise_if_failed()`. `append_many` appends several events for one event source atomically.
+
+### Optimistic concurrency
+
+```python
+from cratis_chronicle import ConcurrencyScope
+
+tail = await store.event_log.get_tail_sequence_number(event_source_id=book_id)
+# ... decide based on what you read ...
+result = await store.event_log.append(book_id, BookBorrowed("ada"), concurrency_scope=ConcurrencyScope(tail))
+```
+
+The append is refused when another event was appended for the event source after `tail`. Narrow the scope with
+`event_types`, `event_stream_type` or `event_source_type`, or require that nothing exists yet with
+`expects_no_matching_event=True`.
+
+### Correlation, causation and identity
+
+Each is carried in a `contextvars.ContextVar`, so it follows `async` code:
+
+```python
+from cratis_chronicle import Identity, correlation, identity
+
+with correlation(request_id), identity(Identity(subject=user_id, name=user_name)):
+    await store.event_log.append(book_id, BookBorrowed(user_name))
+```
+
+## Reducers
+
+A reducer folds the events of one event source into a read model. Return the new state, or `None` to remove it:
+
+```python
+import dataclasses
+
+from cratis_chronicle import reducer
+
+
+@dataclass
+class BookLoans:
+    title: str = ""
+    on_loan: bool = False
+
+
+@reducer(BookLoans)
+class BookLoansReducer:
+    def added(self, event: BookAdded, current: BookLoans | None) -> BookLoans:
+        return BookLoans(title=event.title)
+
+    def borrowed(self, event: BookBorrowed, current: BookLoans | None) -> BookLoans | None:
+        return dataclasses.replace(current, on_loan=True) if current else None
+```
+
+Methods can be `async`, and can take an `EventContext` as their last parameter. Read the result with
+`await store.read_models.get_instance_by_key(BookLoans, str(book_id))`.
+
+## Projections
+
+A projection declares how events map onto a read model; the kernel runs it, so it keeps working while your process
+is down:
+
+```python
+from cratis_chronicle import ProjectionBuilder, projection
+
+
+@dataclass
+class Book:
+    title: str = ""
+    author: str = ""
+    times_borrowed: int = 0
+    last_borrower: str = ""
+
+
+@projection(Book)
+class BookProjection:
+    def define(self, builder: ProjectionBuilder) -> None:
+        builder.from_(BookAdded).set("title").set("author")
+        builder.from_(BookBorrowed).increment("times_borrowed").set("last_borrower", from_="borrower")
+```
+
+Same-named properties are mapped automatically unless `builder.no_auto_map()` is called. The builder also supports
+`set_value`, `set(..., from_context="occurred")`, `add`, `subtract`, `decrement`, `count`, `join` for events of other
+event sources, and `children` for collections.
+
+## Reactors
+
+A reactor runs side effects as events are appended:
+
+```python
+from cratis_chronicle import EventContext, reactor
+
+
+@reactor
+class LoanNotifications:
+    async def borrowed(self, event: BookBorrowed, context: EventContext) -> None:
+        await send_mail(f"{context.event_source_id} was borrowed by {event.borrower}")
+```
+
+A method that raises fails only its event source's partition; the kernel retries it later while other event sources
+keep flowing.
+
+## Constraints
+
+```python
+from cratis_chronicle import ConstraintBuilder, constraint
+
+
+@constraint
+class UniqueIsbn:
+    def define(self, builder: ConstraintBuilder) -> None:
+        builder.unique("unique-isbn").on(BookAdded, "isbn")
+```
+
+## Instances and dependency injection
+
+Reactors, reducers, projections and constraints are created with no arguments. Pass
+`Artifacts.discover(..., instance_factory=container.resolve)` to create them from your own container.
+
+## Next
+
+- [Feature coverage](feature-coverage.md) lists what the client covers compared with the .NET client.
+- [`Samples/library`](../Samples/library/main.py) runs every feature above against a local kernel.

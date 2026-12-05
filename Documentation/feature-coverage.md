@@ -1,0 +1,42 @@
+# Feature coverage
+
+The .NET client is the reference for what a Chronicle client offers. This page maps its feature areas to this
+client. "Covered" means implemented and exercised by the integration tests against a development kernel; it is not
+a claim of behavioral equivalence with every option of the .NET API.
+
+| Area | .NET client | Python client |
+| --- | --- | --- |
+| Connection string (`chronicle://`) | Full grammar, SRV, multiple hosts, API keys, `auth=none` | Single host, client credentials, `skipTlsValidation` |
+| OAuth client credentials, proactive refresh | Yes | Covered |
+| TLS | Validation off by default, custom certificates | Trusts the presented certificate when `skipTlsValidation=true`; `root_certificates` for a CA |
+| Keep-alive session and reconnect | Yes | Covered: answers keep-alives, watchdog, jittered backoff, observers re-register per connection |
+| Compatibility pre-flight | Yes | Not yet |
+| Event stores and namespaces | Yes | Covered (`get_event_store(name, namespace)`) |
+| Event types with generations and JSON schemas | Yes, with migrations | Covered; migrations between generations not yet |
+| Append, append many | Yes | Covered |
+| Append once, named tags, event source definitions | Yes | Not yet |
+| Optimistic concurrency scopes | Yes | Covered |
+| Unique and unique-event-type constraints | Yes | Covered |
+| Read the event log | Yes | Covered: by event source, from a sequence number, tail, has-events |
+| Correlation, causation, identity | Yes | Covered, through `contextvars` |
+| Reactors | Yes, with middlewares | Covered |
+| Reducers | Yes, active and passive | Active reducers covered; passive not yet |
+| Declarative projections (`IProjectionFor<T>`) | Yes | Covered: from, join, children, removed-with, auto-map, counters, context values |
+| Model-bound projections (attributes on read models) | Yes | Not yet |
+| Read model instances by key | Yes | Covered |
+| Read model change watching, snapshots, occurrences | Yes | Not yet |
+| Concepts (`ConceptAs<T>`) | Yes | Covered (`@concept`) |
+| Compliance (PII) and encryption | Yes | Not yet |
+| Aggregates / unit of work / transactions | Yes | Not yet |
+| Event seeding, jobs, webhooks, event store subscriptions | Yes | Not yet |
+| Observers management (replay, failed partitions) | Yes | Not yet |
+| Telemetry (OpenTelemetry) | Yes | Not yet |
+| Framework integration | ASP.NET Core | None; plain `asyncio` |
+
+## Known limitations
+
+- The client depends on generated contracts installed from the Chronicle repository's `main` branch, so it follows
+  the newest kernel. Pin a commit in `pyproject.toml` to stay on one.
+- gRPC cannot turn certificate validation off. With `skipTlsValidation=true` (the default, like the .NET client) the
+  client trusts whatever certificate the kernel presents when it connects, and the certificate must name the host
+  in the connection string. Set `skipTlsValidation=false` for any non-local kernel.

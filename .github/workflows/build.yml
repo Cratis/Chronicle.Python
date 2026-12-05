@@ -62,3 +62,51 @@ jobs:
 
       - name: Check distributions
         run: python -m twine check dist/*
+
+  integration:
+    name: Integration (Chronicle development kernel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      chronicle:
+        # Pinned by digest; move it forward with the contracts the client is installed with.
+        image: cratis/chronicle:19.210.1-development@sha256:88da77a1efac8b27366742493c912c0393303fc9c1c5a88bc408cd4c2e19e89e
+        ports:
+          - 35000:35000
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install development dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Wait for the kernel
+        run: |
+          for attempt in $(seq 1 60); do
+            status=$(curl --insecure --silent --output /dev/null --write-out '%{http_code}' \
+              https://localhost:35000/connect/token \
+              -d grant_type=client_credentials -d client_id=chronicle-dev-client -d client_secret=chronicle-dev-secret || true)
+            if [ "$status" = "200" ]; then exit 0; fi
+            sleep 2
+          done
+          echo "::error::The Chronicle kernel did not issue a token within two minutes"
+          exit 1
+
+      - name: Integration tests
+        env:
+          CHRONICLE_CONNECTION_STRING: chronicle://localhost:35000
+        run: pytest -m integration --no-cov

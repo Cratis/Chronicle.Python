@@ -1,0 +1,80 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""An event store and namespace: the entry point to everything that reads and writes events."""
+
+from __future__ import annotations
+
+from cratis_chronicle_contracts import eventstores_pb2, eventstores_pb2_grpc, namespaces_pb2, namespaces_pb2_grpc
+
+from ._wire import ensure_command_succeeded
+from .artifacts import Artifacts
+from .connection import ChronicleConnection
+from .constraints import Constraints
+from .event_sequences import EVENT_LOG, EventSequence
+from .event_types import EventTypes
+from .projections import Projections
+from .reactors import Reactors
+from .read_models import ReadModels
+from .reducers import Reducers
+
+__all__ = ["DEFAULT_NAMESPACE", "EventStore"]
+
+DEFAULT_NAMESPACE = "Default"
+
+
+class EventStore:
+    """One event store and namespace. Get it from :meth:`cratis_chronicle.ChronicleClient.get_event_store`."""
+
+    def __init__(
+        self, connection: ChronicleConnection, name: str, namespace: str = DEFAULT_NAMESPACE, *, registrant: str = ""
+    ) -> None:
+        self.name = name
+        self.namespace = namespace
+        self._connection = connection
+        self.event_types = EventTypes(connection, name)
+        self.read_models = ReadModels(connection, name, namespace)
+        self.reactors = Reactors(connection, self.event_types, name, namespace)
+        self.reducers = Reducers(connection, self.event_types, self.read_models, name, namespace)
+        self.projections = Projections(connection, self.read_models, name, registrant)
+        self.constraints = Constraints(connection, name)
+        self.event_log = EventSequence(connection, self.event_types, name, namespace, EVENT_LOG)
+
+    def __repr__(self) -> str:
+        return f"EventStore(name='{self.name}', namespace='{self.namespace}')"
+
+    def get_event_sequence(self, event_sequence_id: str) -> EventSequence:
+        """An event sequence of this event store, by id."""
+        return EventSequence(self._connection, self.event_types, self.name, self.namespace, event_sequence_id)
+
+    async def ensure(self) -> None:
+        """Make sure the event store and namespace exist on the kernel."""
+        result = await self._connection.stub(eventstores_pb2_grpc.EventStoresStub).EnsureEventStore(
+            eventstores_pb2.EnsureEventStoreRequest(Name=self.name)
+        )
+        ensure_command_succeeded(result, f"ensure the event store '{self.name}'")
+        result = await self._connection.stub(namespaces_pb2_grpc.NamespacesStub).EnsureNamespace(
+            namespaces_pb2.EnsureNamespaceRequest(EventStore=self.name, Namespace=self.namespace)
+        )
+        ensure_command_succeeded(result, f"ensure the namespace '{self.namespace}'")
+
+    async def register(self, artifacts: Artifacts) -> None:
+        """Register artifacts with the kernel and start the reactors and reducers among them.
+
+        Event types go first, since everything else refers to them; observers start last.
+        """
+        await self.event_types.register(*artifacts.event_types)
+        create = artifacts.instance_factory
+        if artifacts.constraints:
+            await self.constraints.register(*(create(cls) for cls in artifacts.constraints))
+        if artifacts.projections:
+            await self.projections.register(*(create(cls) for cls in artifacts.projections))
+        for cls in artifacts.reducers:
+            await self.reducers.register(create(cls))
+        for cls in artifacts.reactors:
+            await self.reactors.register(create(cls))
+
+    async def stop(self) -> None:
+        """Stop the reactors and reducers of this event store."""
+        await self.reactors.stop()
+        await self.reducers.stop()

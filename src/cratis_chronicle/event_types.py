@@ -1,0 +1,71 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""Registration of event types with the kernel."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from cratis_chronicle_contracts import eventtypes_pb2, eventtypes_pb2_grpc
+
+from ._wire import ensure_command_succeeded
+from .connection import ChronicleConnection
+from .events import EventType, event_type_of
+from .schemas import json_schema_text
+
+__all__ = ["EventTypes"]
+
+
+class EventTypes:
+    """The event types known to an event store, and their registration with the kernel."""
+
+    def __init__(self, connection: ChronicleConnection, event_store: str) -> None:
+        self._connection = connection
+        self._event_store = event_store
+        self._by_id: dict[str, type] = {}
+
+    def type_for(self, event_type_id: str) -> type | None:
+        """The class registered for an event type id, if any."""
+        return self._by_id.get(event_type_id)
+
+    def remember(self, classes: Iterable[type]) -> None:
+        """Know ``classes`` for deserialization without registering them with the kernel."""
+        for cls in classes:
+            self._by_id[event_type_of(cls).id] = cls
+
+    async def register(self, *classes: type) -> None:
+        """Register event classes, with the JSON schema of each, with the kernel."""
+        by_id: dict[str, list[tuple[EventType, type]]] = {}
+        for cls in classes:
+            descriptor = event_type_of(cls)
+            by_id.setdefault(descriptor.id, []).append((descriptor, cls))
+        if not by_id:
+            return
+
+        registrations = []
+        for entries in by_id.values():
+            entries.sort(key=lambda entry: entry[0].generation)
+            latest, latest_class = entries[-1]
+            registrations.append(
+                eventtypes_pb2.EventTypeRegistration(
+                    Type=eventtypes_pb2.EventType(
+                        Id=latest.id, Generation=latest.generation, Tombstone=latest.tombstone
+                    ),
+                    Schema=json_schema_text(latest_class),
+                    Generations=[
+                        eventtypes_pb2.EventTypeGenerationDefinition(
+                            Generation=descriptor.generation, Schema=json_schema_text(cls)
+                        )
+                        for descriptor, cls in entries
+                    ],
+                    EventStore=self._event_store,
+                )
+            )
+            self._by_id[latest.id] = latest_class
+
+        stub = self._connection.stub(eventtypes_pb2_grpc.EventTypesStub)
+        result = await stub.RegisterEventTypes(
+            eventtypes_pb2.RegisterEventTypesRequest(EventStore=self._event_store, Types=registrations)
+        )
+        ensure_command_succeeded(result, "register event types")
