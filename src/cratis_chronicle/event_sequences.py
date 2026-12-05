@@ -233,6 +233,7 @@ def event_context_from_contract(contract: Any, event_store: str = "", namespace:
         tags=tuple(contract.Tags),
         subject=contract.Subject,
         observation_state=EventObservationState(int(contract.ObservationState)),
+        appended_generation=getattr(contract, "AppendedGeneration", 0) or None,
     )
 
 

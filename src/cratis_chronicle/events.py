@@ -18,6 +18,7 @@ __all__ = [
     "AppendedEvent",
     "Causation",
     "EventContext",
+    "EventGenerationDelivery",
     "EventObservationState",
     "EventType",
     "Identity",
@@ -105,6 +106,13 @@ def registered_event_types() -> dict[type, EventType]:
     return dict(_REGISTERED)
 
 
+class EventGenerationDelivery(enum.IntEnum):
+    """How the kernel chooses the event generation delivered to an observer. Values match the wire contract."""
+
+    COMPATIBILITY = 0
+    PINNED = 1
+
+
 class EventObservationState(enum.IntEnum):
     """How an observer receives an event."""
 
@@ -137,7 +145,11 @@ class Causation:
 
 @dataclass(frozen=True, slots=True)
 class EventContext:
-    """The metadata of an appended event."""
+    """The metadata of an appended event.
+
+    ``appended_generation`` is the generation originally appended, or ``None`` if the kernel did not record it
+    or the service does not report it. It can differ from the delivered ``event_type.generation``.
+    """
 
     event_type: EventType
     event_source_id: str
@@ -154,6 +166,7 @@ class EventContext:
     tags: tuple[str, ...] = ()
     subject: str = ""
     observation_state: EventObservationState = EventObservationState.NONE
+    appended_generation: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

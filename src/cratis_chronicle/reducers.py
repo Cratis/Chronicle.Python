@@ -23,7 +23,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from cratis_chronicle_contracts import observation_reducers_pb2 as contracts
 from cratis_chronicle_contracts import observation_reducers_pb2_grpc
@@ -32,7 +32,7 @@ from .connection import ChronicleConnection
 from .errors import InvalidArtifactError
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
-from .events import event_type_of
+from .events import EventGenerationDelivery, event_type_of
 from .observation import (
     EVENT_SOURCE_ID_KEY,
     NONE_OBSERVED,
@@ -60,17 +60,23 @@ class ReducerDescriptor:
     read_model: type
     event_sequence_id: str = EVENT_LOG
     active: bool = True
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY
 
 
 def reducer(
-    read_model: type, *, id: str | None = None, event_sequence: str = EVENT_LOG, active: bool = True
+    read_model: type,
+    *,
+    id: str | None = None,
+    event_sequence: str = EVENT_LOG,
+    active: bool = True,
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY,
 ) -> Callable[[C], C]:
     """Declare a class as the reducer of ``read_model``. The id defaults to the class name."""
     if not isinstance(read_model, type):
         raise InvalidArtifactError("@reducer takes the read model class: @reducer(MyReadModel)")
 
     def decorate(target: C) -> C:
-        descriptor = ReducerDescriptor(id or target.__name__, read_model, event_sequence, active)
+        descriptor = ReducerDescriptor(id or target.__name__, read_model, event_sequence, active, generation_delivery)
         discover_handlers(target, read_model=read_model)
         setattr(target, _ATTRIBUTE, descriptor)
         _REGISTERED[target] = descriptor
@@ -126,6 +132,7 @@ class Reducers:
             EventSequenceId=descriptor.event_sequence_id,
             ReadModel=read_model_descriptor_of(descriptor.read_model).id,
             IsActive=descriptor.active,
+            GenerationDelivery=cast(contracts.EventGenerationDelivery, descriptor.generation_delivery),
             EventTypes=[
                 contracts.EventTypeWithKeyExpression(
                     EventType=contracts.EventType(

@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, TypeVar, overload
+from typing import Any, TypeVar, cast, overload
 
 from cratis_chronicle_contracts import observation_reactors_pb2 as contracts
 from cratis_chronicle_contracts import observation_reactors_pb2_grpc
@@ -27,7 +27,7 @@ from cratis_chronicle_contracts import observation_reactors_pb2_grpc
 from .connection import ChronicleConnection
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
-from .events import event_type_of
+from .events import EventGenerationDelivery, event_type_of
 from .observation import (
     EVENT_SOURCE_ID_KEY,
     NONE_OBSERVED,
@@ -53,6 +53,7 @@ class ReactorDescriptor:
     event_sequence_id: str = EVENT_LOG
     replayable: bool = True
     start_at_tail: bool = False
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY
 
 
 @overload
@@ -61,7 +62,12 @@ def reactor(cls: C, /) -> C: ...
 
 @overload
 def reactor(
-    *, id: str | None = None, event_sequence: str = EVENT_LOG, replayable: bool = True, start_at_tail: bool = False
+    *,
+    id: str | None = None,
+    event_sequence: str = EVENT_LOG,
+    replayable: bool = True,
+    start_at_tail: bool = False,
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY,
 ) -> Callable[[C], C]: ...
 
 
@@ -73,11 +79,14 @@ def reactor(
     event_sequence: str = EVENT_LOG,
     replayable: bool = True,
     start_at_tail: bool = False,
+    generation_delivery: EventGenerationDelivery = EventGenerationDelivery.COMPATIBILITY,
 ) -> C | Callable[[C], C]:
     """Declare a class as a reactor. The id defaults to the class name."""
 
     def decorate(target: C) -> C:
-        descriptor = ReactorDescriptor(id or target.__name__, event_sequence, replayable, start_at_tail)
+        descriptor = ReactorDescriptor(
+            id or target.__name__, event_sequence, replayable, start_at_tail, generation_delivery
+        )
         discover_handlers(target)
         setattr(target, _ATTRIBUTE, descriptor)
         _REGISTERED[target] = descriptor
@@ -134,6 +143,7 @@ class Reactors:
             # Proto3 omits false and the kernel defaults to replayable, so the companion field says it explicitly.
             IsNotReplayable=not descriptor.replayable,
             StartAtTail=descriptor.start_at_tail,
+            GenerationDelivery=cast(contracts.EventGenerationDelivery, descriptor.generation_delivery),
         )
 
         def registration_for(connection_id: str) -> contracts.ReactorMessage:
