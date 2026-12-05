@@ -60,6 +60,7 @@ from .projections import ProjectionBuilder, ProjectionRegistrationError, project
 from .reactors import reactor
 from .read_models import read_model
 from .reducers import reducer
+from .tags import tag
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
 from .token_provider import DEFAULT_TOKEN_LIFETIME_SECONDS, OAuthTokenProvider
 
@@ -138,4 +139,5 @@ __all__ = [
     "reactor",
     "read_model",
     "reducer",
+    "tag",
 ]

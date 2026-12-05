@@ -36,6 +36,7 @@ from .events import (
     event_type_of,
 )
 from .serialization import deserialize, to_json
+from .tags import _tags_of
 
 __all__ = [
     "EVENT_LOG",
@@ -353,6 +354,21 @@ def _append_many_result(
     )
 
 
+def _merge_tags(static_tags: Iterable[str], tags: Sequence[str]) -> list[str]:
+    static = tuple(static_tags)
+    # Keep the original wire representation (including duplicates) when no static tags are present.
+    return list(dict.fromkeys((*static, *tags))) if static else list(tags)
+
+
+def _keyed_batch_tags(events: Iterable[object], tags: Sequence[str]) -> tuple[Sequence[str], list[Sequence[str]]]:
+    static_by_event = [_tags_of(type(event)) for event in events]
+    if not any(static_by_event):
+        return tags, [()] * len(static_by_event)
+    # Like .NET's single-source keyed append, give each event the batch-wide union, with its own tags first.
+    batch_tags = _merge_tags((value for static in static_by_event for value in static), tags)
+    return (), [_merge_tags(static, batch_tags) for static in static_by_event]
+
+
 class EventSequence:
     """An event sequence in one event store and namespace. :attr:`EventStore.event_log` is the most used one."""
 
@@ -463,7 +479,7 @@ class EventSequence:
             EventType=_event_type_contract(event_type_of(event)),
             Content=to_json(event),
             CorrelationId=to_bcl_guid(current_correlation_id()),
-            Tags=list(tags),
+            Tags=_merge_tags(_tags_of(type(event)), tags),
             Subject=subject or source_id,
             Causation=[_causation_contract(link) for link in current_causation()],
             CausedBy=_identity_contract(current_identity()),
@@ -505,19 +521,23 @@ class EventSequence:
     ) -> AppendManyResult:
         """Append several events for one event source in a single transaction: all of them are appended, or none."""
         source_id = str(event_source_id)
+        events_to_append = []
+        static_tags: list[str] = []
+        for event in events:
+            events_to_append.append(
+                sequences_pb2.EventToAppend(
+                    EventType=_event_type_contract(event_type_of(event)), Content=to_json(event), Subject=source_id
+                )
+            )
+            static_tags.extend(_tags_of(type(event)))
         request = sequences_pb2.AppendManyRequest(
             EventStore=self._event_store,
             Namespace=self._namespace,
             EventSequenceId=self.id,
             EventSourceId=source_id,
-            Events=[
-                sequences_pb2.EventToAppend(
-                    EventType=_event_type_contract(event_type_of(event)), Content=to_json(event), Subject=source_id
-                )
-                for event in events
-            ],
+            Events=events_to_append,
             CorrelationId=to_bcl_guid(current_correlation_id()),
-            Tags=list(tags),
+            Tags=_merge_tags(static_tags, tags),
             Causation=[_causation_contract(link) for link in current_causation()],
             CausedBy=_identity_contract(current_identity()),
             ConcurrencyScope=concurrency_scope._to_contract() if concurrency_scope else _NO_CONCURRENCY,
@@ -550,6 +570,7 @@ class EventSequence:
         occurred_contract = (
             sequences_pb2.SerializableDateTimeOffset(Value=format_datetime(occurred)) if occurred is not None else None
         )
+        request_tags, tags_by_event = _keyed_batch_tags((event for event, _ in pairs), tags)
         request = sequences_pb2.AppendManyOnceRequest(
             EventStore=self._event_store,
             Namespace=self._namespace,
@@ -565,13 +586,14 @@ class EventSequence:
                         Content=to_json(event),
                         Occurred=occurred_contract,
                         Subject=subject or source_id,
+                        Tags=event_tags,
                     ),
                     IdempotencyKey=key,
                 )
-                for event, key in pairs
+                for (event, key), event_tags in zip(pairs, tags_by_event, strict=True)
             ],
             CorrelationId=to_bcl_guid(current_correlation_id()),
-            Tags=list(tags),
+            Tags=list(request_tags),
             Causation=[_causation_contract(link) for link in current_causation()],
             CausedBy=_identity_contract(current_identity()),
             ConcurrencyScopes=(

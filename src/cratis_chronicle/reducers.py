@@ -44,6 +44,7 @@ from .observation import (
 )
 from .read_models import ReadModelObserverType, ReadModels, read_model_descriptor_of
 from .serialization import deserialize, to_json
+from .tags import _tags_of
 
 __all__ = ["ReducerDescriptor", "Reducers", "reducer", "reducer_descriptor_of", "registered_reducers"]
 
@@ -139,6 +140,7 @@ class Reducers:
             EventSequenceId=descriptor.event_sequence_id,
             ReadModel=read_model_descriptor_of(descriptor.read_model).id,
             IsActive=descriptor.active,
+            Tags=_tags_of(cls),
             GenerationDelivery=cast(contracts.EventGenerationDelivery, descriptor.generation_delivery),
             EventTypes=[
                 contracts.EventTypeWithKeyExpression(
