@@ -13,5 +13,7 @@ class ConstraintsUniqueCasingUserRegistered:
 @constraint
 class ConstraintsUniqueCasingEmail:
     def define(self, builder: ConstraintBuilder) -> None:
-        builder.unique("ConstraintsUniqueCasingEmail").on(ConstraintsUniqueCasingUserRegistered, "email").ignore_casing()
+        builder.unique("ConstraintsUniqueCasingEmail").on(
+            ConstraintsUniqueCasingUserRegistered, "email"
+        ).ignore_casing()
 ```

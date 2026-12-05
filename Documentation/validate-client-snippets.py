@@ -148,7 +148,7 @@ def main() -> int:
         importlib.import_module("mypy")
     except ImportError as error:
         print(
-            f"could not run: the client is not installed ({error}). Run: python -m pip install -e '.[dev]'",
+            f"could not run: cannot import the client ({error}). Run: python -m pip install -e '.[dev]'",
             file=sys.stderr,
         )
         return 2

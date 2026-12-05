@@ -36,7 +36,9 @@ class DecFromEventSequenceShipping:
 @projection(DecFromEventSequenceOrder, event_sequence="order-management")
 class DecFromEventSequenceMultiOrderProjection:
     def define(self, builder: ProjectionBuilder) -> None:
-        builder.from_(DecFromEventSequenceOrderCreated).set_value("status", DecFromEventSequenceOrderStatus.CREATED.value)
+        builder.from_(DecFromEventSequenceOrderCreated).set_value(
+            "status", DecFromEventSequenceOrderStatus.CREATED.value
+        )
 
 
 # Projection for shipping events from a different sequence

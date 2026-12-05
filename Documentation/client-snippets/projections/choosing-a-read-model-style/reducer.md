@@ -32,9 +32,7 @@ class ChoosingStyleBookStatusReducer:
         context: EventContext,
     ) -> ChoosingStyleBookStatusReducerModel:
         state = current or ChoosingStyleBookStatusReducerModel()
-        return dataclasses.replace(
-            state, id=context.event_source_id, is_borrowed=True, borrowed_by=event.member_name
-        )
+        return dataclasses.replace(state, id=context.event_source_id, is_borrowed=True, borrowed_by=event.member_name)
 
     def returned(
         self,
