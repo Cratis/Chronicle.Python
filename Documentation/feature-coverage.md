@@ -13,7 +13,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | OAuth client credentials, proactive refresh | Yes | Covered |
 | TLS | Validation off by default, custom certificates | Trusts a local kernel's presented certificate when `skipTlsValidation=true`; remote kernels always verified; `root_certificates` for a CA |
 | Keep-alive session and reconnect | Yes | Covered: answers keep-alives, watchdog, jittered backoff, observers re-register per connection |
-| Compatibility pre-flight | Yes | Not yet |
+| Compatibility pre-flight | Yes | [Checks wire compatibility](getting-started.md#kernel-compatibility) before connecting, with a legacy schema fallback and an explicit opt-out |
 | Event stores and namespaces | Yes | Covered (`get_event_store(name, namespace)`) |
 | Event types with generations and JSON schemas | Yes, with migrations | Covered; migrations between generations not yet |
 | Append, append many | Yes | Covered |
