@@ -98,3 +98,7 @@ packages = ["cratis_chronicle"]
 module = ["cratis_chronicle_contracts", "cratis_chronicle_contracts.*"]
 follow_imports = "skip"
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["grpc", "grpc.*"]
+ignore_missing_imports = true
