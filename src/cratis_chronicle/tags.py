@@ -1,17 +1,32 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Static tags for event and observer classes."""
+"""Named event tags and static tags for event and observer classes."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TypeVar
 
-__all__ = ["tag"]
+__all__ = ["NamedTag", "tag"]
 
 C = TypeVar("C", bound=type)
 _ATTRIBUTE = "__chronicle_tags__"
+
+
+@dataclass(frozen=True, slots=True)
+class NamedTag:
+    """A nonblank name and an exact, opaque string value, which may be empty."""
+
+    name: str
+    value: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("A named tag requires a nonblank name")
+        if not isinstance(self.value, str):
+            raise ValueError("A named tag requires a string value")
 
 
 def tag(*tags: str) -> Callable[[C], C]:

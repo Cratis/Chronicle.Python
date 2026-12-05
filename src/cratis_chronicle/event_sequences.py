@@ -38,7 +38,7 @@ from .events import (
     event_type_of,
 )
 from .serialization import deserialize, to_json
-from .tags import _tags_of
+from .tags import NamedTag, _tags_of
 
 __all__ = [
     "EVENT_LOG",
@@ -286,6 +286,7 @@ def event_context_from_contract(contract: Any, event_store: str = "", namespace:
         tags=tuple(contract.Tags),
         subject=contract.Subject,
         observation_state=EventObservationState(int(contract.ObservationState)),
+        named_tags=tuple(NamedTag(tag.Name, tag.Value) for tag in getattr(contract, "NamedTags", ())),
         appended_generation=getattr(contract, "AppendedGeneration", 0) or None,
         event_source=getattr(contract, "EventSource", "") or None,
     )
@@ -389,13 +390,41 @@ def _merge_tags(static_tags: Iterable[str], tags: Sequence[str]) -> list[str]:
     return list(dict.fromkeys((*static, *tags))) if static else list(tags)
 
 
-def _keyed_batch_tags(events: Iterable[object], tags: Sequence[str]) -> tuple[Sequence[str], list[Sequence[str]]]:
+def _named_tags_contract(named_tags: Sequence[NamedTag] | None) -> list[sequences_pb2.NamedTag]:
+    distinct: dict[tuple[str, str], None] = {}
+    for tag in named_tags or ():
+        if not isinstance(tag, NamedTag):
+            raise ValueError("Named tag collections must contain only NamedTag values")
+        distinct[tag.name, tag.value] = None
+    return [sequences_pb2.NamedTag(Name=name, Value=value) for name, value in distinct]
+
+
+def _keyed_batch_tags(
+    events: Iterable[object], tags: Sequence[str], *, has_named_tags: bool
+) -> tuple[Sequence[str], list[Sequence[str]]]:
     static_by_event = [_tags_of(type(event)) for event in events]
     if not any(static_by_event):
-        return tags, [()] * len(static_by_event)
+        # The named-tag RPC puts both kinds of tag on each event, even without static tags.
+        return ((), [tags] * len(static_by_event)) if has_named_tags else (tags, [()] * len(static_by_event))
     # Like .NET's single-source keyed append, give each event the batch-wide union, with its own tags first.
     batch_tags = _merge_tags((value for static in static_by_event for value in static), tags)
     return (), [_merge_tags(static, batch_tags) for static in static_by_event]
+
+
+_SingleAppendRequest = (
+    sequences_pb2.AppendRequest
+    | sequences_pb2.AppendWithNamedTagsRequest
+    | sequences_pb2.AppendOnceRequest
+    | sequences_pb2.AppendOnceWithNamedTagsRequest
+)
+
+# Indexed by whether the append is keyed and whether it has named tags.
+_SINGLE_APPEND_CONTRACTS: dict[tuple[bool, bool], tuple[type[_SingleAppendRequest], str]] = {
+    (False, False): (sequences_pb2.AppendRequest, "Append"),
+    (False, True): (sequences_pb2.AppendWithNamedTagsRequest, "AppendWithNamedTags"),
+    (True, False): (sequences_pb2.AppendOnceRequest, "AppendOnce"),
+    (True, True): (sequences_pb2.AppendOnceWithNamedTagsRequest, "AppendOnceWithNamedTags"),
+}
 
 
 class EventSequence:
@@ -464,6 +493,7 @@ class EventSequence:
         concurrency_scope: ConcurrencyScope | None = None,
         occurred: datetime | None = None,
         subject: str | None = None,
+        named_tags: Sequence[NamedTag] | None = None,
     ) -> AppendResult:
         """Append one event for an event source.
 
@@ -480,6 +510,7 @@ class EventSequence:
             concurrency_scope=concurrency_scope,
             occurred=occurred,
             subject=subject,
+            named_tags=named_tags,
             event_source=event_source,
             event_stream=event_stream,
         )
@@ -499,6 +530,7 @@ class EventSequence:
         concurrency_scope: ConcurrencyScope | None = None,
         occurred: datetime | None = None,
         subject: str | None = None,
+        named_tags: Sequence[NamedTag] | None = None,
     ) -> AppendResult:
         """Append one event or return the existing sequence number when the same key already settled it."""
         _validate_idempotency_key(idempotency_key)
@@ -512,6 +544,7 @@ class EventSequence:
             concurrency_scope=concurrency_scope,
             occurred=occurred,
             subject=subject,
+            named_tags=named_tags,
             idempotency_key=idempotency_key,
             event_source=event_source,
             event_stream=event_stream,
@@ -529,20 +562,27 @@ class EventSequence:
         concurrency_scope: ConcurrencyScope | None,
         occurred: datetime | None,
         subject: str | None,
+        named_tags: Sequence[NamedTag] | None,
         idempotency_key: str | None = None,
         event_source: EventSourceReference | None = None,
         event_stream: str | None = None,
     ) -> AppendResult:
+        contract_tags = _named_tags_contract(named_tags)
         source_id = str(event_source_id)
         route = resolve_append_route(
             self._event_sources, event_source, event_stream, event_source_type, event_stream_type
         )
         if route is not None:
+            if contract_tags:
+                raise ValueError("Named tags are not supported with event source routing")
             event_source_type = route.source_type
             event_stream_type = route.stream_type or event_stream_type
             if concurrency_scope is None and (scope := self._definition_scope(route, event_stream_id)) is not None:
                 concurrency_scope = await self._scope_at_tail(source_id, scope)
-        request_type = sequences_pb2.AppendRequest if idempotency_key is None else sequences_pb2.AppendOnceRequest
+        request_type, rpc_name = _SINGLE_APPEND_CONTRACTS[idempotency_key is not None, bool(contract_tags)]
+        extra_fields: dict[str, Any] = {"NamedTags": contract_tags} if contract_tags else {}
+        if idempotency_key is not None:
+            extra_fields["IdempotencyKey"] = idempotency_key
         request = request_type(
             EventStore=self._event_store,
             Namespace=self._namespace,
@@ -559,16 +599,13 @@ class EventSequence:
             Causation=[_causation_contract(link) for link in current_causation()],
             CausedBy=_identity_contract(current_identity()),
             ConcurrencyScope=concurrency_scope._to_contract() if concurrency_scope else _NO_CONCURRENCY,
+            **extra_fields,
         )
         if route is not None:
             request.EventSource = route.definition.name
         if occurred is not None:
             request.Occurred.Value = format_datetime(occurred)
-        if idempotency_key is None:
-            result = await self._stub.Append(request)
-        else:
-            request.IdempotencyKey = idempotency_key
-            result = await self._stub.AppendOnce(request)
+        result = await getattr(self._stub, rpc_name)(request)
         ensure_command_succeeded(result, "append an event")
         return _append_result(result.Response, keyed=idempotency_key is not None)
 
@@ -636,8 +673,10 @@ class EventSequence:
         tags: Sequence[str] = (),
         concurrency_scope: ConcurrencyScope | None = None,
         occurred: datetime | None = None,
+        named_tags: Sequence[NamedTag] | None = None,
     ) -> AppendManyResult:
-        """Append several events for one event source id in a single transaction."""
+        """Append several events for one event source in a single transaction: all of them are appended, or none."""
+        contract_tags = _named_tags_contract(named_tags)
         source_id = str(event_source_id)
         if (
             event_source is not None
@@ -646,17 +685,23 @@ class EventSequence:
             or any(isinstance(event, Routed) for event in events)
         ):
             resolved = self._resolve_batch(events, event_source, event_stream, event_stream_id)
+            if contract_tags:
+                raise ValueError("Named tags are not supported with event source routing")
             return await self._append_many_for_event_sources(source_id, resolved, tags, concurrency_scope, occurred)
-        events_to_append = []
+        events_to_append: list[dict[str, Any]] = []
         static_tags: list[str] = []
         for event in events:
-            events_to_append.append(
-                sequences_pb2.EventToAppend(
-                    EventType=_event_type_contract(event_type_of(event)), Content=to_json(event), Subject=source_id
-                )
+            entry = dict(
+                EventType=_event_type_contract(event_type_of(event)), Content=to_json(event), Subject=source_id
             )
+            if contract_tags:
+                entry["NamedTags"] = contract_tags
+            events_to_append.append(entry)
             static_tags.extend(_tags_of(type(event)))
-        request = sequences_pb2.AppendManyRequest(
+        request_type = (
+            sequences_pb2.AppendManyWithNamedTagsRequest if contract_tags else sequences_pb2.AppendManyRequest
+        )
+        request = request_type(
             EventStore=self._event_store,
             Namespace=self._namespace,
             EventSequenceId=self.id,
@@ -670,7 +715,8 @@ class EventSequence:
         )
         if occurred is not None:
             request.Occurred.Value = format_datetime(occurred)
-        result = await self._stub.AppendMany(request)
+        append = self._stub.AppendManyWithNamedTags if contract_tags else self._stub.AppendMany
+        result = await append(request)
         ensure_command_succeeded(result, "append events")
         return _append_many_result(result.Response)
 
@@ -718,6 +764,7 @@ class EventSequence:
         concurrency_scope: ConcurrencyScope | None = None,
         occurred: datetime | None = None,
         subject: str | None = None,
+        named_tags: Sequence[NamedTag] | None = None,
     ) -> AppendManyResult:
         """Append ``(event, idempotency_key)`` pairs for one source, committing any new events as one batch.
 
@@ -739,23 +786,35 @@ class EventSequence:
             event_source_type,
             event_stream_type,
         )
-        request_tags, tags_by_event = _keyed_batch_tags((event for event, _, _ in resolved), tags)
-        request = sequences_pb2.AppendManyOnceRequest(
+        contract_tags = _named_tags_contract(named_tags)
+        if contract_tags and any(route is not None for _, route, _ in resolved):
+            raise ValueError("Named tags are not supported with event source routing")
+        named_tag_fields = {"NamedTags": contract_tags} if contract_tags else {}
+        request_tags, tags_by_event = _keyed_batch_tags(
+            (event for event, _, _ in resolved), tags, has_named_tags=bool(contract_tags)
+        )
+        request_type = (
+            sequences_pb2.AppendManyOnceWithNamedTagsRequest if contract_tags else sequences_pb2.AppendManyOnceRequest
+        )
+        request = request_type(
             EventStore=self._event_store,
             Namespace=self._namespace,
             EventSequenceId=self.id,
             Events=[
-                sequences_pb2.KeyedEventForEventSourceId(
-                    Event=_event_for_source(
-                        source_id,
-                        event,
-                        route,
-                        stream_id,
-                        occurred_contract,
-                        event_source_type=event_source_type,
-                        event_stream_type=event_stream_type,
-                        subject=subject,
-                        tags=event_tags,
+                dict(
+                    Event=dict(
+                        **_event_for_source(
+                            source_id,
+                            event,
+                            route,
+                            stream_id,
+                            occurred_contract,
+                            event_source_type=event_source_type,
+                            event_stream_type=event_stream_type,
+                            subject=subject,
+                            tags=event_tags,
+                        ),
+                        **named_tag_fields,
                     ),
                     IdempotencyKey=key,
                 )
@@ -767,7 +826,8 @@ class EventSequence:
             CausedBy=_identity_contract(current_identity()),
             ConcurrencyScopes=await self._batch_concurrency_scopes(source_id, resolved, concurrency_scope, keyed=True),
         )
-        result = await self._stub.AppendManyOnce(request)
+        append = self._stub.AppendManyOnceWithNamedTags if contract_tags else self._stub.AppendManyOnce
+        result = await append(request)
         ensure_command_succeeded(result, "append events")
         response = result.Response
         return _append_many_result(
@@ -876,8 +936,8 @@ def _event_for_source(
     event_stream_type: str | None = None,
     subject: str | None = None,
     tags: Sequence[str] = (),
-) -> sequences_pb2.EventForEventSourceId:
-    entry = sequences_pb2.EventForEventSourceId(
+) -> dict[str, Any]:
+    entry = dict(
         EventSourceId=source_id,
         EventSourceType=route.source_type if route else event_source_type,
         EventStreamType=(route.stream_type if route else None) or event_stream_type,
@@ -889,7 +949,7 @@ def _event_for_source(
         Tags=tags,
     )
     if route is not None:
-        entry.EventSource = route.definition.name
+        entry["EventSource"] = route.definition.name
     return entry
 
 
