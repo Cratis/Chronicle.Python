@@ -3,7 +3,7 @@ title: Event source and stream definitions
 description: Register event sources and streams in the Python client and route appends through them with optimistic concurrency.
 ---
 
-An event source definition names a source and its streams. Register the definition with the event store, then choose it when appending. Routing belongs to the append, not to the event type.
+An event source definition names a source and its streams. Register the definition with the event store, then choose it when appending. Routing belongs to the append, not to the event type. All four append methods support both definition routing and [named tags](getting-started.md#named-event-tags) in the same call.
 
 ## Define and register an event source
 

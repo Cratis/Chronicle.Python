@@ -20,6 +20,7 @@ from cratis_chronicle import (
     EventStreamDefinition,
     Identity,
     InvalidEventSourceDefinitionError,
+    NamedTag,
     Routed,
     UnknownEventSourceError,
     UnknownEventStreamError,
@@ -82,6 +83,16 @@ def kernel(monkeypatch: pytest.MonkeyPatch) -> tuple[EventStore, Mock]:
             return_value=sequences_pb2.CommandResult_AppendManyResponse(IsAuthorized=True)
         ),
         AppendManyOnce=AsyncMock(return_value=sequences_pb2.CommandResult_AppendManyOnceResponse(IsAuthorized=True)),
+        AppendWithNamedTags=AsyncMock(return_value=sequences_pb2.CommandResult_AppendResponse(IsAuthorized=True)),
+        AppendOnceWithNamedTags=AsyncMock(
+            return_value=sequences_pb2.CommandResult_AppendOnceResponse(IsAuthorized=True)
+        ),
+        AppendManyForEventSourcesWithNamedTags=AsyncMock(
+            return_value=sequences_pb2.CommandResult_AppendManyResponse(IsAuthorized=True)
+        ),
+        AppendManyOnceWithNamedTags=AsyncMock(
+            return_value=sequences_pb2.CommandResult_AppendManyOnceResponse(IsAuthorized=True)
+        ),
         TailSequenceNumber=AsyncMock(return_value=tail_response(12)),
     )
     connection = ChronicleConnection(parse_connection_string("chronicle://localhost:35000"))
@@ -172,8 +183,10 @@ async def append(log: EventSequence, method: str, events: list[object], **option
         await log.append_many_once("account-1", [(event, str(index)) for index, event in enumerate(events)], **options)
 
 
-def request_for(stub: Mock, method: str, *, routed: bool = True) -> Any:
+def request_for(stub: Mock, method: str, *, routed: bool = True, named: bool = False) -> Any:
     rpc_name = "AppendManyForEventSources" if routed and method == "append_many" else RPCS[method]
+    if named:
+        rpc_name += "WithNamedTags"
     rpc = getattr(stub, rpc_name)
     rpc.assert_awaited_once()
     return rpc.await_args.args[0]
@@ -234,6 +247,41 @@ async def test_routed_append_uses_stream_dimensions(
             SequenceNumber=tail, EventSourceType="Account", EventStreamType="Transactions", EventStreamId="2025"
         )
     ]
+
+
+@pytest.mark.parametrize("method", RPCS)
+async def test_routed_append_carries_the_event_source_and_named_tags(
+    registered: tuple[EventStore, Mock], method: str
+) -> None:
+    store, stub = registered
+    named_tag = NamedTag("channel", "branch")
+    events: list[object] = [MoneyDeposited(10)]
+    expected_routes = [("Account", "Transactions", "2025")]
+    if method in BATCH_METHODS:
+        events.append(Routed(MoneyDeposited(5), event_source=ORDER, event_stream="Lines", event_stream_id="2026"))
+        expected_routes.append(("Order", "Lines", "2026"))
+
+    await append(
+        store.event_log,
+        method,
+        events,
+        event_source=AccountEventSource,
+        event_stream="Transactions",
+        event_stream_id="2025",
+        named_tags=[named_tag, named_tag],
+    )
+
+    request = request_for(stub, method, named=True)
+    entries = entries_for(request, method)
+    assert [(entry.EventSource, entry.EventStreamType, entry.EventStreamId) for entry in entries] == expected_routes
+    assert all(entry.NamedTags == [sequences_pb2.NamedTag(Name="channel", Value="branch")] for entry in entries)
+    assert scopes_for(request, method) == [
+        sequences_pb2.ConcurrencyScope(
+            SequenceNumber=12, EventSourceType="Account", EventStreamType="Transactions", EventStreamId="2025"
+        )
+    ]
+    stub.TailSequenceNumber.assert_awaited_once()
+    assert len(stub.mock_calls) == 2
 
 
 @pytest.mark.parametrize("method", RPCS)
