@@ -2,6 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from importlib.metadata import version
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -47,7 +48,7 @@ def _rpc_error(status: grpc.StatusCode) -> grpc.aio.AioRpcError:
     return grpc.aio.AioRpcError(status, metadata, metadata)
 
 
-def _legacy_schema(descriptors: FileDescriptorSet) -> str:
+def _legacy_schema(descriptors: FileDescriptorSet, *, missing_connection_method: str | None = None) -> str:
     schema = []
     for file in descriptors.file:
         if not file.service:
@@ -56,6 +57,11 @@ def _legacy_schema(descriptors: FileDescriptorSet) -> str:
         for service in file.service:
             schema.append(f"service {service.name} {{")
             for method in service.method:
+                if service.name == "ConnectionService" and method.name in (
+                    "CheckCompatibility",
+                    missing_connection_method,
+                ):
+                    continue
                 request = ("stream " if method.client_streaming else "") + method.input_type
                 response = ("stream " if method.server_streaming else "") + method.output_type
                 schema.append(f"  rpc {method.name} ({request}) returns ({response});")
@@ -116,18 +122,46 @@ async def test_connect_raises_on_incompatible_kernel(kernel: Mock, use_legacy_sc
     kernel.close_channel.assert_awaited_once()
 
 
-@pytest.mark.parametrize("status", [grpc.StatusCode.UNIMPLEMENTED, grpc.StatusCode.INTERNAL])
-async def test_connect_continues_when_compatibility_cannot_be_checked(kernel: Mock, status: grpc.StatusCode) -> None:
+async def test_connect_rejects_legacy_kernel_missing_a_required_rpc(kernel: Mock) -> None:
+    async def unimplemented(request: clients_pb2.CompatibilityRequest) -> clients_pb2.CompatibilityResponse:
+        descriptors = FileDescriptorSet.FromString(request.DescriptorSet)
+        kernel.GetDescriptorSet.return_value = clients_pb2.DescriptorSetResponse(
+            SchemaDefinition=_legacy_schema(descriptors, missing_connection_method="ConnectionKeepAlive")
+        )
+        raise _rpc_error(grpc.StatusCode.UNIMPLEMENTED)
+
+    kernel.CheckCompatibility.side_effect = unimplemented
+
+    with pytest.raises(IncompatibleServerError):
+        await ChronicleClient(_CONNECTION, connect_timeout=1).connect()
+
+    kernel.GetDescriptorSet.assert_awaited_once()
+    kernel.Connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("status", "log_level"),
+    [
+        (grpc.StatusCode.UNIMPLEMENTED, logging.WARNING),
+        (grpc.StatusCode.INTERNAL, logging.WARNING),
+        (grpc.StatusCode.UNAVAILABLE, logging.DEBUG),
+    ],
+)
+async def test_connect_continues_when_compatibility_cannot_be_checked(
+    kernel: Mock, caplog: pytest.LogCaptureFixture, status: grpc.StatusCode, log_level: int
+) -> None:
     kernel.CheckCompatibility.side_effect = _rpc_error(status)
     kernel.GetDescriptorSet.side_effect = _rpc_error(grpc.StatusCode.UNIMPLEMENTED)
 
-    async with ChronicleClient(_CONNECTION, connect_timeout=1):
-        kernel.Connect.assert_called_once()
+    with caplog.at_level(logging.DEBUG, logger="cratis_chronicle"):
+        async with ChronicleClient(_CONNECTION, connect_timeout=1):
+            kernel.Connect.assert_called_once()
 
     if status == grpc.StatusCode.UNIMPLEMENTED:
         kernel.GetDescriptorSet.assert_awaited_once()
     else:
         kernel.GetDescriptorSet.assert_not_called()
+    assert [record.levelno for record in caplog.records if record.name == "cratis_chronicle"] == [log_level]
 
 
 async def test_connect_can_skip_compatibility_check(kernel: Mock) -> None:

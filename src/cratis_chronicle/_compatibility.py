@@ -152,6 +152,8 @@ def _legacy_incompatibilities(schema: str) -> list[str]:
         for file in _descriptor_set().file
         for service in file.service
     }
+    # Its absence is what triggered the legacy check, so it is not required here.
+    local_services.get(".Cratis.Chronicle.Contracts.Clients.ConnectionService", {}).pop("CheckCompatibility", None)
     return [
         problem
         for name, methods in local_services.items()

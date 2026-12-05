@@ -96,9 +96,9 @@ check `result.is_success`, inspect `constraint_violations` and `concurrency_viol
 
 ### Kernel compatibility
 
-Before opening a session, the client sends its version and the installed gRPC contracts to the kernel. If the
-kernel reports a mismatch, `connect()` (or entering `async with`) raises `IncompatibleServerError` with the client
-and server versions and the incompatibilities the kernel found.
+When the client first connects, it sends its version and the installed gRPC contracts to the kernel before opening
+a session. If the kernel reports a mismatch, `connect()` (or entering `async with`) raises `IncompatibleServerError`
+with the client and server versions and the incompatibilities the kernel found.
 
 For an older kernel without the compatibility RPC, the client checks its legacy service schema instead. If that
 schema cannot be retrieved, the client logs a warning and tries to connect without verifying compatibility. Pass
