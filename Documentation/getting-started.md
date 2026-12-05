@@ -120,6 +120,21 @@ All four append methods combine static and per-call tags, with static tags first
 static tags are present. A batch includes static tags from every event type in the batch. When reading back an
 event, find its tags in `event.context.tags`.
 
+### Named event tags
+
+Use `NamedTag` when a tag needs both a name and a value, such as the channel where a loan started:
+
+```python
+from cratis_chronicle import NamedTag
+
+result = await store.event_log.append(book_id, LoanStarted("reader"), named_tags=[NamedTag("channel", "desk")])
+result.raise_if_failed()
+```
+
+All four append methods accept `named_tags=` alongside plain `tags=`. In a batch, the named tags apply to every
+event. Names must not be blank, and values may be empty strings. Both are case-sensitive and preserved as written;
+repeated name/value pairs are included only once. Read them back from `event.context.named_tags`.
+
 ### Retrying an append safely
 
 Use `append_once` when you might retry an append without knowing whether it reached Chronicle. Choose a nonblank
