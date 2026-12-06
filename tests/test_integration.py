@@ -29,6 +29,7 @@ from cratis_chronicle import (
     NamedTag,
     ObserverRunningState,
     ProjectionBuilder,
+    ReadModelChangeType,
     constraint,
     correlation,
     event_source,
@@ -175,6 +176,44 @@ async def test_read_model_queries_return_current_instances_and_key_history() -> 
         assert [snapshot.instance for snapshot in snapshots] == [AccountSummary("ada"), *expected]
         assert [snapshot.correlation_id for snapshot in snapshots] == [opening, deposit]
         assert [[event.content for event in snapshot.events] for snapshot in snapshots] == [[opened], [deposited]]
+
+
+async def test_observe_and_watch_follow_a_materialized_projection() -> None:
+    assert CONNECTION_STRING
+    artifacts = Artifacts.of([AccountOpened, MoneyDeposited, AccountSummaryProjection])
+    async with ChronicleClient(CONNECTION_STRING, artifacts=artifacts) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+        (await store.event_log.append(account, AccountOpened("ada", uuid.uuid4().hex))).raise_if_failed()
+        assert await _eventually(
+            lambda: store.read_models.get_instance_by_key(AccountSummary, account),
+            lambda instance: instance is not None,
+        ) == AccountSummary("ada")
+
+        async def check_updates() -> None:
+            async with (
+                store.read_models.observe(AccountSummary) as collections,
+                store.read_models.watch(AccountSummary) as changes,
+            ):
+                assert await anext(collections) == [AccountSummary("ada")]
+                with correlation() as deposit:
+                    result = await store.event_log.append(account, MoneyDeposited(10))
+                result.raise_if_failed()
+
+                change = await anext(changes)
+                assert change.model_key == account
+                assert change.change_type == ReadModelChangeType.MODIFIED
+                assert change.instance == AccountSummary("ada", 1)
+                assert change.event_sequence_number == result.sequence_number
+                assert change.correlation_id == deposit
+
+                async for collection in collections:
+                    if collection == [change.instance]:
+                        break
+                else:
+                    pytest.fail("The observation ended before the collection reflected the deposit")
+
+        await asyncio.wait_for(check_updates(), timeout=15)
 
 
 async def test_reactor_state_reports_progress_after_processing_an_event() -> None:

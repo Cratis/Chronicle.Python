@@ -247,6 +247,39 @@ and the `AppendedEvent` objects in `snapshot.events`. Replay and snapshot querie
 pass `event_sequence_id` to select another sequence. Snapshot retrieval requires a projection because the kernel
 cannot replay client-side reducers.
 
+### Observe a read model collection
+
+Use `observe(BookLoans)` to receive the current materialized collection and a new list each time the kernel
+reports an update. Pass `filter` to select instances locally, or `occurrence` to observe an existing named
+occurrence instead of the default one.
+
+```python
+async with store.read_models.observe(BookLoans, filter=lambda book: book.on_loan) as collections:
+    async for books in collections:
+        print(books)
+```
+
+### Watch individual read model changes
+
+Use `watch(BookLoans)` to receive live additions, modifications, and removals. Entering the context waits until
+Chronicle confirms the subscription, so events you append inside the context can be observed. A watch does not
+send an initial collection or replay earlier changes.
+
+```python
+async with store.read_models.watch(BookLoans) as changes:
+    async for change in changes:
+        print(change.model_key, change.change_type, change.instance, change.event_sequence_number)
+```
+
+A changeset also carries the namespace, occurrence time, and correlation ID when available. This watch uses
+kernel notifications from projections and active reducers. A removal from a locally registered reducer has no
+model instance. Watches use the registered reducer's event sequence, or the event log otherwise; pass
+`event_sequence_id` to select a different sequence. The watch RPC does not select an occurrence; use `observe`
+for that.
+
+Exiting either context or stopping the event store cancels the stream. If the connection drops, open a new
+context to resume listening. A watch does not recover changes missed while disconnected.
+
 ### Pinned generation delivery for reducers
 
 If a reducer's handlers were written against an older event generation, use

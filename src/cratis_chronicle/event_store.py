@@ -90,6 +90,7 @@ class EventStore:
             await self.reactors.register(create(cls))
 
     async def stop(self) -> None:
-        """Stop the reactors and reducers of this event store."""
+        """Stop the reactors, reducers, and read model streams of this event store."""
+        self.read_models._stop_streams()
         await self.reactors.stop()
         await self.reducers.stop()

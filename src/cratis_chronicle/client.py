@@ -67,7 +67,7 @@ class ChronicleClient:
             self._connected = True
 
     async def close(self) -> None:
-        """Stop every reactor and reducer and close the connection."""
+        """Stop reactors, reducers, and read model streams, then close the connection."""
         for store in self._event_stores.values():
             await store.stop()
         self._event_stores.clear()

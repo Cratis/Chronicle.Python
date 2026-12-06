@@ -82,7 +82,7 @@ from .observers import (
 )
 from .projections import ProjectionBuilder, ProjectionRegistrationError, projection
 from .reactors import reactor
-from .read_models import ReadModelSnapshot, read_model
+from .read_models import ReadModelChangeset, ReadModelChangeType, ReadModelSnapshot, read_model
 from .reducers import reducer
 from .tags import NamedTag, tag
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
@@ -165,6 +165,8 @@ __all__ = [
     "PartitionRetryOutcome",
     "ProjectionBuilder",
     "ProjectionRegistrationError",
+    "ReadModelChangeType",
+    "ReadModelChangeset",
     "ReadModelSnapshot",
     "Routed",
     "UnknownEventSourceError",
