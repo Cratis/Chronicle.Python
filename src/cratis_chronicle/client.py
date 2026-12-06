@@ -30,6 +30,8 @@ class ChronicleClient:
     By default every event type, reactor, reducer, projection and constraint decorated in an imported module is
     registered when an event store is first used. Pass ``artifacts`` to choose them yourself, for example
     ``Artifacts.discover("library")`` to import a package first.
+
+    Pass ``skip_compatibility_check=True`` to connect without checking the kernel's wire contracts.
     """
 
     def __init__(
@@ -40,9 +42,12 @@ class ChronicleClient:
         root_certificates: bytes | None = None,
         registrant: str | None = None,
         connect_timeout: float = 30.0,
+        skip_compatibility_check: bool = False,
     ) -> None:
         options = parse_connection_string(connection) if isinstance(connection, str) else connection
-        self._connection = ChronicleConnection(options, root_certificates=root_certificates)
+        self._connection = ChronicleConnection(
+            options, root_certificates=root_certificates, skip_compatibility_check=skip_compatibility_check
+        )
         self._artifacts = artifacts
         self._registrant = registrant if registrant is not None else _program_name()
         self._connect_timeout = connect_timeout

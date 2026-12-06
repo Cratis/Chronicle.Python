@@ -11,6 +11,7 @@ __all__ = [
     "ChronicleCommandError",
     "ChronicleConnectionError",
     "ChronicleError",
+    "IncompatibleServerError",
     "InsecureTransportError",
     "InvalidArtifactError",
     "TokenAuthorizationError",
@@ -27,6 +28,15 @@ class ChronicleError(Exception):
 
 class ChronicleConnectionError(ChronicleError):
     """The client could not connect or authenticate to the kernel."""
+
+
+class IncompatibleServerError(ChronicleConnectionError):
+    """The kernel does not serve the wire contracts expected by the client."""
+
+    def __init__(self, message: str, *, endpoint: str, incompatibilities: Sequence[str]) -> None:
+        super().__init__(message)
+        self.endpoint = endpoint
+        self.incompatibilities = tuple(incompatibilities)
 
 
 class InsecureTransportError(ChronicleConnectionError):

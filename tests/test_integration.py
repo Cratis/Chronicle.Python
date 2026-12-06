@@ -25,11 +25,13 @@ from cratis_chronicle import (
     ConstraintBuilder,
     EventContext,
     EventGenerationDelivery,
+    EventStreamDefinition,
     NamedTag,
     ObserverRunningState,
     ProjectionBuilder,
     constraint,
     correlation,
+    event_source,
     event_type,
     projection,
     reactor,
@@ -284,6 +286,37 @@ async def test_static_event_tags_are_read_back_in_the_event_context() -> None:
         (event,) = await store.event_log.get_for_event_source_id(account)
 
         assert "funding" in event.context.tags
+
+
+async def test_appending_through_an_event_source_definition_is_read_back_with_its_source() -> None:
+    @event_source(streams=(EventStreamDefinition("Transactions"),))
+    class AccountEventSource:
+        pass
+
+    assert CONNECTION_STRING
+    artifacts = Artifacts.of([AccountEventSource, MoneyDeposited])
+    async with ChronicleClient(CONNECTION_STRING, artifacts=artifacts) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+        legacy_account = str(uuid.uuid4())
+
+        result = await store.event_log.append(
+            account,
+            MoneyDeposited(10),
+            event_source=AccountEventSource,
+            event_stream="Transactions",
+            event_stream_id="2025",
+        )
+        result.raise_if_failed()
+        legacy_result = await store.event_log.append(legacy_account, MoneyDeposited(20))
+        legacy_result.raise_if_failed()
+        (routed,) = await store.event_log.get_for_event_source_id(account)
+        (legacy,) = await store.event_log.get_for_event_source_id(legacy_account)
+
+        assert routed.context.event_source == "Account"
+        assert routed.context.event_source_type == "Account"
+        assert routed.context.event_stream_type == "Transactions"
+        assert legacy.context.event_source is None
 
 
 async def test_named_event_tags_are_read_back_in_the_event_context() -> None:
