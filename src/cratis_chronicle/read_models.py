@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import enum
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Generic, TypeVar, overload
+from typing import Generic, TypeVar, cast, overload
 from uuid import UUID
 
 from cratis_chronicle_contracts import (
@@ -23,6 +23,7 @@ from cratis_chronicle_contracts.protobuf_net import bcl_pb2
 
 from ._wire import ensure_query_succeeded, from_bcl_guid, parse_datetime
 from .connection import ChronicleConnection
+from .errors import InvalidArtifactError
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
 from .events import AppendedEvent
@@ -55,6 +56,7 @@ class ReadModelDescriptor:
     id: str
     container_name: str
     display_name: str
+    passive: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +83,11 @@ def read_model(cls: C, /) -> C: ...
 
 @overload
 def read_model(
-    *, id: str | None = None, container_name: str | None = None, display_name: str | None = None
+    *,
+    id: str | None = None,
+    container_name: str | None = None,
+    display_name: str | None = None,
+    passive: bool = False,
 ) -> Callable[[C], C]: ...
 
 
@@ -92,15 +98,16 @@ def read_model(
     id: str | None = None,
     container_name: str | None = None,
     display_name: str | None = None,
+    passive: bool = False,
 ) -> C | Callable[[C], C]:
-    """Optionally name a read model class. Without it the id, container and display name are the class name."""
+    """Optionally name a read model class or make it passive, so it is built on demand instead of stored."""
 
     def decorate(target: C) -> C:
         identifier = id or target.__name__
         setattr(
             target,
             _ATTRIBUTE,
-            ReadModelDescriptor(identifier, container_name or identifier, display_name or target.__name__),
+            ReadModelDescriptor(identifier, container_name or identifier, display_name or target.__name__, passive),
         )
         return target
 
@@ -111,6 +118,15 @@ def read_model_descriptor_of(cls: type) -> ReadModelDescriptor:
     """The :class:`ReadModelDescriptor` of a read model class, decorated or not."""
     descriptor = cls.__dict__.get(_ATTRIBUTE)
     return descriptor if descriptor is not None else ReadModelDescriptor(cls.__name__, cls.__name__, cls.__name__)
+
+
+def _non_passive_model_id(cls: type, operation: str) -> str:
+    descriptor = read_model_descriptor_of(cls)
+    if descriptor.passive:
+        raise InvalidArtifactError(
+            f"Cannot {operation} for passive read model '{descriptor.id}'; only reads by key are supported"
+        )
+    return descriptor.id
 
 
 class ReadModels:
@@ -128,6 +144,13 @@ class ReadModels:
         self._event_store = event_store
         self._namespace = namespace
         self._event_types = event_types if event_types is not None else EventTypes(connection, event_store)
+        self._passive_readers: dict[type, Callable[[str], Awaitable[object | None]]] = {}
+
+    def _set_passive_reader(self, cls: type, read: Callable[[str], Awaitable[object | None]]) -> None:
+        self._passive_readers[cls] = read
+
+    def _clear_passive_readers(self) -> None:
+        self._passive_readers.clear()
 
     @property
     def _stub(self) -> readmodels_pb2_grpc.ReadModelsStub:
@@ -143,12 +166,17 @@ class ReadModels:
     ) -> None:
         """Register a read model class, with its JSON schema, with the kernel."""
         descriptor = read_model_descriptor_of(cls)
+        # A non-empty configuration id makes protobuf-net on the kernel see a Guid rather than none.
+        sink = (
+            readmodels_pb2.SinkDefinition(TypeId=NO_SINK)
+            if descriptor.passive
+            else readmodels_pb2.SinkDefinition(ConfigurationId=bcl_pb2.Guid(lo=1, hi=0), TypeId=sink_type)
+        )
         definition = readmodels_pb2.ReadModelDefinition(
             Type=readmodels_pb2.ReadModelType(Identifier=descriptor.id),
             ContainerName=descriptor.container_name,
             DisplayName=descriptor.display_name,
-            # A non-empty configuration id makes protobuf-net on the kernel see a Guid rather than none.
-            Sink=readmodels_pb2.SinkDefinition(ConfigurationId=bcl_pb2.Guid(lo=1, hi=0), TypeId=sink_type),
+            Sink=sink,
             Schema=json_schema_text(cls),
             ObserverType=readmodels_pb2.ReadModelObserverType.Value(observer_type.name.title().replace("_", "")),
             ObserverIdentifier=observer_id,
@@ -163,12 +191,21 @@ class ReadModels:
         )
 
     async def get_instance_by_key(self, cls: type[T], key: str, *, event_sequence_id: str = EVENT_LOG) -> T | None:
-        """The read model instance for a key, typically an event source id, or ``None`` when there is none."""
+        """The read model instance for a key, typically an event source id, or ``None`` when there is none.
+
+        Passive reads require a registered reducer and use its event sequence.
+        """
+        descriptor = read_model_descriptor_of(cls)
+        if descriptor.passive:
+            passive_reader = self._passive_readers.get(cls)
+            if passive_reader is None:
+                raise InvalidArtifactError(f"Register a reducer before reading passive read model '{descriptor.id}'")
+            return cast("T | None", await passive_reader(str(key)))
         response = await self._stub.GetInstanceByKey(
             readmodels_pb2.GetInstanceByKeyRequest(
                 EventStore=self._event_store,
                 Namespace=self._namespace,
-                ReadModelIdentifier=read_model_descriptor_of(cls).id,
+                ReadModelIdentifier=descriptor.id,
                 EventSequenceId=event_sequence_id,
                 ReadModelKey=str(key),
             )
@@ -184,11 +221,12 @@ class ReadModels:
         self, cls: type[T], *, event_sequence_id: str = EVENT_LOG, event_count: int | None = None
     ) -> list[T]:
         """Get all instances, or rebuild their state from the first ``event_count`` events when given."""
+        model_id = _non_passive_model_id(cls, "list instances")
         response = await self._stub.GetAllInstances(
             readmodels_pb2.GetAllInstancesRequest(
                 EventStore=self._event_store,
                 Namespace=self._namespace,
-                ReadModelIdentifier=read_model_descriptor_of(cls).id,
+                ReadModelIdentifier=model_id,
                 EventSequenceId=event_sequence_id,
                 EventCount=_UNLIMITED_EVENT_COUNT if event_count is None else event_count,
             )
@@ -197,6 +235,7 @@ class ReadModels:
 
     async def get_instances(self, cls: type[T], *, skip: int = 0, take: int = 50) -> list[T]:
         """Get a window of instances from the materialized sink, without replaying events."""
+        model_id = _non_passive_model_id(cls, "list instances")
         if take <= 0:
             return []
         skip = max(0, skip)
@@ -210,7 +249,7 @@ class ReadModels:
             readmodels_pb2.GetInstancesRequest(
                 EventStore=self._event_store,
                 Namespace=self._namespace,
-                ReadModel=read_model_descriptor_of(cls).id,
+                ReadModel=model_id,
                 Page=page,
                 PageSize=page_size,
             )
@@ -221,12 +260,13 @@ class ReadModels:
         self, cls: type[T], key: str, *, event_sequence_id: str = EVENT_LOG
     ) -> list[ReadModelSnapshot[T]]:
         """Replay a projection-backed instance, returning its snapshots by correlation group, oldest first."""
+        model_id = _non_passive_model_id(cls, "get snapshots")
         stub = self._connection.stub(readmodelexplorer_pb2_grpc.ReadModelExplorerStub)
         response = await stub.AllSnapshotsForReadModel(
             readmodelexplorer_pb2.AllSnapshotsForReadModelRequest(
                 EventStore=self._event_store,
                 Namespace=self._namespace,
-                ReadModel=read_model_descriptor_of(cls).id,
+                ReadModel=model_id,
                 ReadModelKey=str(key),
                 EventSequenceId=event_sequence_id,
             )
