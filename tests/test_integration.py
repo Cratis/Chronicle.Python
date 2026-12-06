@@ -36,6 +36,7 @@ from cratis_chronicle import (
     event_type,
     projection,
     reactor,
+    read_model,
     reducer,
     tag,
 )
@@ -80,6 +81,18 @@ class BalanceReducer:
 
     def deposited(self, event: MoneyDeposited, current: Balance | None) -> Balance | None:
         return dataclasses.replace(current, amount=current.amount + event.amount) if current else None
+
+
+@read_model(passive=True)
+@dataclass
+class PassiveBalance:
+    amount: int
+
+
+@reducer(PassiveBalance, id="it-passive-balance")
+class PassiveBalanceReducer:
+    def deposited(self, event: MoneyDeposited, current: PassiveBalance | None) -> PassiveBalance:
+        return PassiveBalance((current.amount if current else 0) + event.amount)
 
 
 @projection(AccountSummary, id="it-account-summary")
@@ -147,6 +160,21 @@ async def test_appended_events_reach_the_log_reducers_projections_and_reactors()
             lambda: asyncio.sleep(0, [r for r in Deposits.received if r[0] == account]), lambda r: len(r) == 2
         )
         assert received == [(account, 10), (account, 5)]
+
+
+async def test_passive_balance_replays_only_the_requested_account() -> None:
+    assert CONNECTION_STRING
+    artifacts = Artifacts.of([MoneyDeposited, PassiveBalanceReducer])
+    async with ChronicleClient(CONNECTION_STRING, artifacts=artifacts) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        account = str(uuid.uuid4())
+
+        assert await store.read_models.get_instance_by_key(PassiveBalance, account) is None
+        (await store.event_log.append(account, MoneyDeposited(10))).raise_if_failed()
+        (await store.event_log.append(str(uuid.uuid4()), MoneyDeposited(20))).raise_if_failed()
+        assert await store.read_models.get_instance_by_key(PassiveBalance, account) == PassiveBalance(10)
+        (await store.event_log.append(account, MoneyDeposited(7))).raise_if_failed()
+        assert await store.read_models.get_instance_by_key(PassiveBalance, account) == PassiveBalance(17)
 
 
 async def test_read_model_queries_return_current_instances_and_key_history() -> None:

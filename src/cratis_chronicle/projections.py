@@ -305,6 +305,9 @@ def build_definition(instance: object) -> projections_pb2.ProjectionDefinition:
     descriptor = projection_descriptor_of(cls)
     if descriptor is None:
         raise InvalidArtifactError(f"'{cls.__qualname__}' is not a projection. Decorate it with @projection(ReadModel)")
+    read_model = read_model_descriptor_of(descriptor.read_model)
+    if read_model.passive:
+        raise InvalidArtifactError(f"Passive read model '{read_model.id}' requires a reducer, not a projection")
     builder = ProjectionBuilder(descriptor.read_model)
     instance.define(builder)  # type: ignore[attr-defined]
     if not builder._from and not builder._join and not builder._children:
@@ -312,7 +315,7 @@ def build_definition(instance: object) -> projections_pb2.ProjectionDefinition:
     return projections_pb2.ProjectionDefinition(
         EventSequenceId=descriptor.event_sequence_id,
         Identifier=descriptor.id,
-        ReadModel=read_model_descriptor_of(descriptor.read_model).id,
+        ReadModel=read_model.id,
         IsActive=descriptor.active,
         IsRewindable=builder._rewindable,
         InitialModelState=_initial_state(descriptor.read_model)

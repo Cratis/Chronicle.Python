@@ -23,7 +23,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Read the event log | Yes | Covered: by event source, from a sequence number, tail, has-events |
 | Correlation, causation, identity | Yes | Covered, through `contextvars` |
 | Reactors | Yes, with middlewares | Covered |
-| Reducers | Yes, active and passive | Active reducers covered; passive not yet |
+| Reducers | Yes, active and passive | Active reducers and [passive reducer reads by key](getting-started.md#passive-read-models) covered |
 | Pinned generation delivery and appended generation | Yes | Reactors and reducers can opt in to pinned delivery; their event contexts report the original generation when known |
 | Declarative projections (`IProjectionFor<T>`) | Yes | Covered: from, join, children, removed-with, auto-map, counters, context values |
 | Model-bound projections (attributes on read models) | Yes | Not yet |
