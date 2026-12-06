@@ -223,9 +223,10 @@ Import `read_model` from `cratis_chronicle` and keep `@reducer(BookLoans)` on th
 background events and Chronicle does not store the model. Each `get_instance_by_key` call fetches the events for that
 key from the reducer's event sequence and runs the reducer in Python. The result is `None` if no state remains.
 
-Passive reducer reads support keys only, not collections, snapshots, or pinned event generations. Use
-`@reducer(BookLoans, active=False)` without a passive model to disable background delivery without enabling on-demand
-reads.
+Register the reducer before reading the passive model. Listing instances or requesting snapshots of a passive model
+raises `InvalidArtifactError`, as does registering a projection for one. Passive reducers do not support pinned event
+generations. Use `@reducer(BookLoans, active=False)` without a passive model to disable background delivery without
+enabling on-demand reads.
 
 ### Read model collections and snapshots
 

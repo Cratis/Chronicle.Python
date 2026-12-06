@@ -43,7 +43,7 @@ from .observation import (
     invoke_handler,
     keep_observing,
 )
-from .read_models import ReadModelObserverType, ReadModels, read_model_descriptor_of
+from .read_models import ReadModelDescriptor, ReadModelObserverType, ReadModels, read_model_descriptor_of
 from .serialization import deserialize, to_json
 from .tags import _tags_of
 
@@ -114,6 +114,8 @@ class Reducers:
         self._event_store = event_store
         self._namespace = namespace
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._passive_reducers: dict[str, type] = {}
+        self._passive_registration = asyncio.Lock()
 
     async def register(self, instance: object) -> None:
         """Register the reducer and its read model. Only active reducers receive background deliveries."""
@@ -121,8 +123,25 @@ class Reducers:
         descriptor = reducer_descriptor_of(cls)
         if descriptor is None:
             raise InvalidArtifactError(f"'{cls.__qualname__}' is not a reducer. Decorate it with @reducer(ReadModel)")
+        read_model = read_model_descriptor_of(descriptor.read_model)
+        if not read_model.passive:
+            await self._register(instance, descriptor, read_model)
+            return
+
+        async with self._passive_registration:
+            registered = self._passive_reducers.get(read_model.id)
+            if registered is cls:
+                return
+            if registered is not None:
+                raise InvalidArtifactError(f"Passive read model '{read_model.id}' already has a registered reducer")
+            if descriptor.id in self._tasks:
+                return
+            await self._register(instance, descriptor, read_model)
+            self._passive_reducers[read_model.id] = cls
+
+    async def _register(self, instance: object, descriptor: ReducerDescriptor, read_model: ReadModelDescriptor) -> None:
+        cls = type(instance)
         model = descriptor.read_model
-        read_model = read_model_descriptor_of(model)
         handlers = discover_handlers(cls, read_model=model)
         pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
         if read_model.passive and pinned:
@@ -246,6 +265,8 @@ class Reducers:
             task.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
         self._tasks.clear()
+        self._passive_reducers.clear()
+        self._read_models._clear_passive_readers()
 
 
 async def _reduce_by_key(

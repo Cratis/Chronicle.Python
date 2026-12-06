@@ -16,8 +16,10 @@ from cratis_chronicle import (
     EventContext,
     EventGenerationDelivery,
     EventStore,
+    ProjectionBuilder,
     event_type,
     parse_connection_string,
+    projection,
     read_model,
     reducer,
 )
@@ -73,8 +75,12 @@ async def session(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[EventS
     stub = SimpleNamespace(
         Observe=Observe,
         registration=registration,
+        Register=AsyncMock(),
         RegisterMany=AsyncMock(),
         GetInstanceByKey=AsyncMock(),
+        GetInstances=AsyncMock(),
+        GetAllInstances=AsyncMock(),
+        AllSnapshotsForReadModel=AsyncMock(),
         ForEventSourceIdAndEventTypes=AsyncMock(),
     )
     monkeypatch.setattr(connection, "stub", lambda _: stub)
@@ -203,3 +209,104 @@ async def test_passive_reducer_rejects_pinned_generation_delivery(session: tuple
     with pytest.raises(InvalidArtifactError):
         await store.reducers.register(PinnedStockReducer())
     stub.RegisterMany.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("operation", "args", "options", "rpc"),
+    [
+        ("get_instances", (), {}, "GetInstances"),
+        ("get_instances", (), {"take": 0}, "GetInstances"),
+        ("get_all_instances", (), {}, "GetAllInstances"),
+        ("get_snapshots_by_key", ("item-1",), {}, "AllSnapshotsForReadModel"),
+    ],
+)
+async def test_passive_model_rejects_listing_and_snapshots_without_an_rpc(
+    session: tuple[EventStore, SimpleNamespace],
+    operation: str,
+    args: tuple[str, ...],
+    options: dict[str, int],
+    rpc: str,
+) -> None:
+    store, stub = session
+    await store.reducers.register(StockReducer())
+
+    with pytest.raises(InvalidArtifactError):
+        await getattr(store.read_models, operation)(Stock, *args, **options)
+
+    getattr(stub, rpc).assert_not_awaited()
+
+
+async def test_projection_for_a_passive_model_is_not_registered(session: tuple[EventStore, SimpleNamespace]) -> None:
+    store, stub = session
+
+    @projection(Stock)
+    class StockProjection:
+        def define(self, builder: ProjectionBuilder) -> None:
+            builder.from_(StockCounted).set("unit_count", from_="count")
+
+    with pytest.raises(InvalidArtifactError):
+        await store.projections.register(StockProjection())
+
+    stub.RegisterMany.assert_not_awaited()
+    stub.Register.assert_not_awaited()
+
+
+@pytest.mark.parametrize("after_stop", [False, True], ids=["never-registered", "stopped"])
+async def test_passive_model_requires_a_registered_reducer(
+    session: tuple[EventStore, SimpleNamespace], after_stop: bool
+) -> None:
+    store, stub = session
+    if after_stop:
+        await store.reducers.register(StockReducer())
+        await asyncio.wait_for(stub.registration, 2)
+        await store.stop()
+
+    with pytest.raises(InvalidArtifactError):
+        await store.read_models.get_instance_by_key(Stock, "item-1")
+
+    stub.GetInstanceByKey.assert_not_awaited()
+    stub.ForEventSourceIdAndEventTypes.assert_not_awaited()
+
+
+@pytest.mark.parametrize("parallel", [False, True], ids=["sequential", "concurrent"])
+async def test_second_passive_reducer_cannot_replace_the_first(
+    session: tuple[EventStore, SimpleNamespace], parallel: bool
+) -> None:
+    store, stub = session
+
+    @reducer(Stock)
+    class AnotherStockReducer(StockReducer):
+        async def counted(self, event: StockCounted, current: Stock | None, context: EventContext) -> Stock:
+            return Stock(99)
+
+    async def register_first() -> None:
+        await store.reducers.register(StockReducer())
+
+    async def register_second() -> None:
+        with pytest.raises(InvalidArtifactError):
+            await store.reducers.register(AnotherStockReducer())
+
+    if parallel:
+        first_on_wire = asyncio.Event()
+        release_first = asyncio.Event()
+
+        async def wait_for_second(*_: object, **__: object) -> None:
+            first_on_wire.set()
+            await release_first.wait()
+
+        stub.RegisterMany.side_effect = wait_for_second
+
+        async def contend() -> None:
+            await first_on_wire.wait()
+            release_first.set()
+            await register_second()
+
+        await asyncio.wait_for(asyncio.gather(register_first(), contend()), 2)
+    else:
+        await register_first()
+        await register_first()
+        await register_second()
+
+    stub.RegisterMany.assert_awaited_once()
+    stub.ForEventSourceIdAndEventTypes.return_value = _events(("stock-counted", 1, {"count": 3}))
+    assert await store.read_models.get_instance_by_key(Stock, "item-1") == Stock(3)
