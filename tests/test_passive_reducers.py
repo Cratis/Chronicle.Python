@@ -81,6 +81,8 @@ async def session(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[EventS
         GetInstances=AsyncMock(),
         GetAllInstances=AsyncMock(),
         AllSnapshotsForReadModel=AsyncMock(),
+        ObserveInstances=AsyncMock(),
+        Watch=AsyncMock(),
         ForEventSourceIdAndEventTypes=AsyncMock(),
     )
     monkeypatch.setattr(connection, "stub", lambda _: stub)
@@ -249,6 +251,20 @@ async def test_projection_for_a_passive_model_is_not_registered(session: tuple[E
 
     stub.RegisterMany.assert_not_awaited()
     stub.Register.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("operation", "rpc"), [("observe", "ObserveInstances"), ("watch", "Watch")])
+async def test_passive_model_rejects_live_streams_without_an_rpc(
+    session: tuple[EventStore, SimpleNamespace], operation: str, rpc: str
+) -> None:
+    store, stub = session
+    await store.reducers.register(StockReducer())
+
+    with pytest.raises(InvalidArtifactError):
+        async with getattr(store.read_models, operation)(Stock):
+            pass
+
+    getattr(stub, rpc).assert_not_called()
 
 
 @pytest.mark.parametrize("after_stop", [False, True], ids=["never-registered", "stopped"])

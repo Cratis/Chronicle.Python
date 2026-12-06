@@ -157,6 +157,8 @@ class Reducers:
             return
 
         await self._read_models.register(model, observer_type=ReadModelObserverType.REDUCER, observer_id=descriptor.id)
+        if not read_model.passive:
+            self._read_models._remember_reducer(model, descriptor.event_sequence_id)
         definition = contracts.ReducerDefinition(
             ReducerId=descriptor.id,
             EventSequenceId=descriptor.event_sequence_id,

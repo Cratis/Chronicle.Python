@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import enum
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, TypeVar, cast, overload
 from uuid import UUID
 
+import grpc
 from cratis_chronicle_contracts import (
     readmodelexplorer_pb2,
     readmodelexplorer_pb2_grpc,
@@ -23,7 +25,7 @@ from cratis_chronicle_contracts.protobuf_net import bcl_pb2
 
 from ._wire import ensure_query_succeeded, from_bcl_guid, parse_datetime
 from .connection import ChronicleConnection
-from .errors import InvalidArtifactError
+from .errors import ChronicleConnectionError, InvalidArtifactError
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
 from .events import AppendedEvent
@@ -31,6 +33,8 @@ from .schemas import json_schema_text
 from .serialization import deserialize, from_json
 
 __all__ = [
+    "ReadModelChangeType",
+    "ReadModelChangeset",
     "ReadModelDescriptor",
     "ReadModelObserverType",
     "ReadModelSnapshot",
@@ -65,6 +69,28 @@ class ReadModelSnapshot(Generic[T]):
 
     instance: T
     events: tuple[AppendedEvent, ...]
+    occurred: datetime | None
+    correlation_id: UUID | None
+
+
+class ReadModelChangeType(enum.IntEnum):
+    """How a read model instance changed."""
+
+    ADDED = 0
+    MODIFIED = 1
+    REMOVED = 2
+
+
+@dataclass(frozen=True, slots=True)
+class ReadModelChangeset(Generic[T]):
+    """A live change to an instance and the metadata of the event that caused it, when available."""
+
+    namespace: str
+    model_key: str
+    instance: T | None
+    removed: bool
+    change_type: ReadModelChangeType
+    event_sequence_number: int
     occurred: datetime | None
     correlation_id: UUID | None
 
@@ -130,7 +156,7 @@ def _non_passive_model_id(cls: type, operation: str) -> str:
 
 
 class ReadModels:
-    """Registers read models with the kernel and reads instances back."""
+    """Registers read models with the kernel, reads instances, and streams changes."""
 
     def __init__(
         self,
@@ -144,7 +170,26 @@ class ReadModels:
         self._event_store = event_store
         self._namespace = namespace
         self._event_types = event_types if event_types is not None else EventTypes(connection, event_store)
+        self._streams: set[grpc.aio.Call] = set()
+        self._reducer_sequences: dict[str, str] = {}
         self._passive_readers: dict[type, Callable[[str], Awaitable[object | None]]] = {}
+
+    def _remember_reducer(self, cls: type, event_sequence_id: str) -> None:
+        self._reducer_sequences[read_model_descriptor_of(cls).id] = event_sequence_id
+
+    def _stop_streams(self) -> None:
+        for call in self._streams:
+            call.cancel()
+        self._streams.clear()
+
+    @contextmanager
+    def _track_stream(self, call: grpc.aio.Call) -> Iterator[None]:
+        self._streams.add(call)
+        try:
+            yield
+        finally:
+            self._streams.discard(call)
+            call.cancel()
 
     def _set_passive_reader(self, cls: type, read: Callable[[str], Awaitable[object | None]]) -> None:
         self._passive_readers[cls] = read
@@ -256,6 +301,58 @@ class ReadModels:
         )
         return [from_json(cls, instance) for instance in response.Instances[local_skip : local_skip + take]]
 
+    @asynccontextmanager
+    async def observe(
+        self, cls: type[T], *, filter: Callable[[T], bool] | None = None, occurrence: str = ""
+    ) -> AsyncIterator[AsyncIterator[list[T]]]:
+        """Stream the initial materialized collection and updated collections, optionally filtered locally."""
+        model_id = _non_passive_model_id(cls, "observe instances")
+        stub = self._connection.stub(readmodels_pb2_grpc.MaterializedReadModelsStub)
+        call: grpc.aio.UnaryStreamCall[readmodels_pb2.ObserveInstancesRequest, readmodels_pb2.ObserveInstancesResponse]
+        call = stub.ObserveInstances(
+            readmodels_pb2.ObserveInstancesRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                ReadModel=model_id,
+                PageSize=_MAX_PAGE_SIZE,
+                Occurrence=occurrence,
+            )
+        )
+
+        async def collections() -> AsyncGenerator[list[T], None]:
+            async for response in call:
+                instances = [from_json(cls, instance) for instance in response.Instances]
+                yield instances if filter is None else [instance for instance in instances if filter(instance)]
+
+        with self._track_stream(call):
+            async with aclosing(collections()) as updates:
+                yield updates
+
+    @asynccontextmanager
+    async def watch(
+        self, cls: type[T], *, event_sequence_id: str | None = None
+    ) -> AsyncIterator[AsyncIterator[ReadModelChangeset[T]]]:
+        """Wait for the kernel to subscribe, then stream live changesets without an initial collection."""
+        model_id = _non_passive_model_id(cls, "watch changes")
+        reducer_sequence = self._reducer_sequences.get(model_id)
+        sequence = event_sequence_id if event_sequence_id is not None else (reducer_sequence or EVENT_LOG)
+        call: grpc.aio.UnaryStreamCall[readmodels_pb2.WatchRequest, readmodels_pb2.ReadModelChangeset]
+        call = self._stub.Watch(
+            readmodels_pb2.WatchRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                ReadModelIdentifier=model_id,
+                EventSequenceId=sequence,
+            )
+        )
+        with self._track_stream(call):
+            frames = call.__aiter__()
+            pending = await _wait_for_subscription(frames)
+            async with aclosing(
+                _watch_changes(cls, frames, pending, is_reducer=reducer_sequence is not None)
+            ) as updates:
+                yield updates
+
     async def get_snapshots_by_key(
         self, cls: type[T], key: str, *, event_sequence_id: str = EVENT_LOG
     ) -> list[ReadModelSnapshot[T]]:
@@ -285,3 +382,51 @@ class ReadModels:
     def _snapshot_event(self, event: readmodelexplorer_pb2.Event) -> AppendedEvent:
         context = event_context_from_contract(event.Context, self._event_store, self._namespace)
         return AppendedEvent(context, deserialize_event(self._event_types, context.event_type.id, event.Content))
+
+
+async def _wait_for_subscription(
+    frames: AsyncIterator[readmodels_pb2.ReadModelChangeset],
+) -> list[readmodels_pb2.ReadModelChangeset]:
+    pending: list[readmodels_pb2.ReadModelChangeset] = []
+    async for frame in frames:
+        if frame.Subscribed:
+            return pending
+        # Changes from concurrent writers can arrive before the readiness frame.
+        pending.append(frame)
+    raise ChronicleConnectionError("Read model watch ended before the kernel confirmed the subscription")
+
+
+async def _watch_changes(
+    cls: type[T],
+    frames: AsyncIterator[readmodels_pb2.ReadModelChangeset],
+    pending: list[readmodels_pb2.ReadModelChangeset],
+    *,
+    is_reducer: bool,
+) -> AsyncGenerator[ReadModelChangeset[T], None]:
+    for frame in pending:
+        yield _changeset(cls, frame, is_reducer=is_reducer)
+    pending.clear()
+    async for frame in frames:
+        if not frame.Subscribed:
+            yield _changeset(cls, frame, is_reducer=is_reducer)
+
+
+def _changeset(cls: type[T], frame: readmodels_pb2.ReadModelChangeset, *, is_reducer: bool) -> ReadModelChangeset[T]:
+    if frame.ChangeType == readmodels_pb2.Added:
+        change_type = ReadModelChangeType.ADDED
+    elif frame.ChangeType == readmodels_pb2.Removed:
+        change_type = ReadModelChangeType.REMOVED
+    else:
+        change_type = ReadModelChangeType.MODIFIED
+    payload = "" if is_reducer and frame.Removed else frame.ReadModel
+    instance = from_json(cls, payload) if payload else None
+    return ReadModelChangeset(
+        namespace=frame.Namespace,
+        model_key=frame.ModelKey,
+        instance=instance,
+        removed=frame.Removed,
+        change_type=change_type,
+        event_sequence_number=frame.EventSequenceNumber,
+        occurred=parse_datetime(frame.Occurred.Value),
+        correlation_id=from_bcl_guid(frame.CorrelationId) if frame.HasField("CorrelationId") else None,
+    )

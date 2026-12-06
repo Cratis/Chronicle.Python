@@ -29,7 +29,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Model-bound projections (attributes on read models) | Yes | Not yet |
 | Read model instance retrieval | Yes | Covered: by key, all instances, and paged materialized instances |
 | Read model snapshots | Yes | Projection snapshots by key, grouped by correlation ID; bounded collection replay by event count |
-| Read model change watching, occurrences | Yes | Not yet |
+| Read model change watching, occurrences | Yes | [Observe materialized collections](getting-started.md#observe-a-read-model-collection) (optionally by named occurrence) or [watch individual changesets](getting-started.md#watch-individual-read-model-changes); occurrence management not covered |
 | Concepts (`ConceptAs<T>`) | Yes | Covered (`@concept`) |
 | Compliance (PII) and encryption | Yes | Not yet |
 | Aggregates / unit of work / transactions | Yes | Not yet |
