@@ -19,6 +19,7 @@ kernel with gRPC external services.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import cast
 
 from cratis_chronicle_contracts import externalservices_pb2 as contracts
 from cratis_chronicle_contracts import externalservices_pb2_grpc
@@ -119,14 +120,14 @@ class ExternalServiceBuilder:
     def _contract(self, name: str) -> contracts.ExternalServiceDefinition:
         if self._type in (contracts.Http, _GRPC):
             endpoint = contracts.ExternalServiceEndpoint(
-                Type=self._type,
+                Type=cast(contracts.ExternalServiceEndpointType, self._type),
                 Http=contracts.HttpEndpointConfiguration(
                     Url=self._url, Authorization=self._authorization, Headers=self._headers
                 ),
             )
         else:
             endpoint = contracts.ExternalServiceEndpoint(
-                Type=self._type,
+                Type=cast(contracts.ExternalServiceEndpointType, self._type),
                 Database=contracts.DatabaseEndpointConfiguration(
                     Host=self._host,
                     Port=self._port,
