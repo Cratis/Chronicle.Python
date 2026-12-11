@@ -68,6 +68,7 @@ from .event_sources import (
 )
 from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
+from .external_services import ExternalServiceBuilder
 from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
 from .observers import (
     FailedPartition,
@@ -131,6 +132,7 @@ __all__ = [
     "ConflictingEventSourceRoutingError",
     "ConnectionStringError",
     "ConstraintBuilder",
+    "ExternalServiceBuilder",
     "ConstraintViolation",
     "EventContext",
     "EventGenerationDelivery",

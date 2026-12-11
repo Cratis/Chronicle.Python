@@ -33,6 +33,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Concepts (`ConceptAs<T>`) | Yes | Covered (`@concept`) |
 | Compliance (PII) and encryption | Yes | Not yet |
 | Aggregates / unit of work / transactions | Yes | Not yet |
+| External services (HTTP, gRPC, database) | Yes | Registration covered, gRPC included: [External services](external-services.md) |
 | Event seeding, jobs, webhooks, event store subscriptions | Yes | Not yet |
 | Observers management (replay, failed partitions) | Yes | [Observer operations](getting-started.md#observer-operations): state, replay, partition replay, failed partition history and retry, fast-forward |
 | Telemetry (OpenTelemetry) | Yes | Not yet |
