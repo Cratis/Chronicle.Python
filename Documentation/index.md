@@ -7,7 +7,7 @@ description: Use Chronicle from Python with the async-first cratis-chronicle pac
 to them, using decorated dataclasses and classes instead of hand-written gRPC calls. It builds on the generated
 `cratis-chronicle-contracts` package from the [Chronicle repository](https://github.com/Cratis/Chronicle/tree/main/Source/Clients/Python).
 
-The client is experimental: its API can change without notice, and it is not published to PyPI. Add it as a dependency
+The client is not published to PyPI. Add it as a dependency
 straight from GitHub:
 
 ```toml

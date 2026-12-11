@@ -4,10 +4,9 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Discord](https://img.shields.io/discord/1182595891576717413?label=Discord&logo=discord&color=7289da)](https://discord.gg/kt4AMpV8WV)
 
-The experimental, async-first Python client for [Cratis Chronicle](https://github.com/Cratis/Chronicle), the
+The async-first Python client for [Cratis Chronicle](https://github.com/Cratis/Chronicle), the
 open-source (MIT) event-sourcing database and processing runtime. Describe events as dataclasses, append them, and
-let reducers, projections and reactors build read models and side effects from them. The API can change without
-notice. It is not on PyPI; add it as a dependency straight from GitHub.
+let reducers, projections and reactors build read models and side effects from them. It is not on PyPI; add it as a dependency straight from GitHub.
 
 ```python
 async with ChronicleClient("chronicle://localhost:35000") as client:
