@@ -37,7 +37,7 @@ class ExternalServiceBuilder:
     """Configures one external service: an HTTP, gRPC or database endpoint. The last endpoint chosen wins."""
 
     def __init__(self) -> None:
-        self._type = contracts.Http
+        self._type: int = contracts.Http
         self._url = ""
         self._authorization: contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization | None = (
             None
