@@ -43,8 +43,9 @@ Or directly:
 python -m pip install "cratis-chronicle @ git+https://github.com/Cratis/Chronicle.Python@main"
 ```
 
-Replace `main` with a commit SHA to pin a version. The contracts follow Chronicle's `main` branch, and so the newest
-kernel.
+Replace `main` with a release tag, such as `@v1.0.0`, to pin a version; the
+[releases](https://github.com/Cratis/Chronicle.Python/releases) list them. The contracts follow Chronicle's `main`
+branch, and so the newest kernel.
 
 Start with [Getting started](Documentation/getting-started.md); [`Samples/library`](Samples/library/main.py) runs
 every feature against a local kernel.
