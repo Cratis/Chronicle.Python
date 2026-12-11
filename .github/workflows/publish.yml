@@ -1,0 +1,130 @@
+name: Publish
+
+# Cuts a GitHub release for every merge to main, versioned from the merged pull request's release-intent
+# label. Nothing is uploaded to PyPI: the package installs from GitHub, and hatch-vcs takes its version
+# from the release tag.
+
+# Never cancel a release in flight, and keep later merges queued in order (Cratis/Workflows#162).
+concurrency:
+  group: publish-${{ github.workflow }}-${{ github.ref }}
+  queue: max
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release"
+        required: true
+        default: "0.0.0"
+        type: string
+      release-notes:
+        description: "Release notes"
+        required: true
+        default: "No release notes"
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "pyproject.toml"
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install development dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Verify release candidate
+        run: |
+          ruff format --check .
+          ruff check .
+          mypy src
+          pytest
+          python -m build
+          python -m twine check dist/*
+
+  release:
+    needs: [verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      issues: write
+      contents: write
+      pull-requests: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      reason: ${{ steps.release.outputs.reason }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The action determines the version in its main step and creates the GitHub release in its post step.
+      - name: Release
+        id: release
+        uses: cratis/release-action@f5fc6db6adbb4db6e6c4548cd7addfc924426e69 # v1
+        with:
+          version: ${{ github.event.inputs.version }}
+          release-notes: ${{ github.event.inputs.release-notes }}
+
+  verify-released:
+    # A missing release-intent label must not turn a merge into a silently green no-op.
+    if: always() && needs.release.result == 'success' && contains(fromJSON('["no-label", "error"]'), needs.release.outputs.reason)
+    needs: [release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - name: Verify an intentional no-release merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REASON: ${{ needs.release.outputs.reason }}
+        run: |
+          if [ "$RELEASE_REASON" = "error" ]; then
+            echo "::error::The release action failed; no-release cannot suppress a release error."
+            exit 1
+          fi
+
+          pulls=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls")
+          merged_count=$(printf '%s' "$pulls" | jq --arg sha "$GITHUB_SHA" '[.[] | select(.merge_commit_sha == $sha)] | length')
+          if [ "$merged_count" -ne 1 ]; then
+            echo "::error::Expected exactly one pull request whose merge commit is $GITHUB_SHA; found $merged_count."
+            exit 1
+          fi
+
+          no_release=$(printf '%s' "$pulls" | jq -r --arg sha "$GITHUB_SHA" \
+            '[.[] | select(.merge_commit_sha == $sha) | .labels[].name] | any(. == "no-release")')
+          if [ "$no_release" = "true" ]; then
+            echo "The merged pull request explicitly selected no-release; releasing nothing is intended."
+            exit 0
+          fi
+
+          echo "::error::No release was cut (reason: $RELEASE_REASON). Add exactly one release-intent label before merge."
+          exit 1
