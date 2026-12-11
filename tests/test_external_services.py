@@ -41,7 +41,7 @@ def test_a_grpc_endpoint_is_of_the_grpc_type_with_an_http_configuration() -> Non
 
     assert definition.Id == "spectrum"
     assert definition.Name == "spectrum"
-    assert definition.Endpoint.Type == contracts.Grpc
+    assert definition.Endpoint.Type == 3
     assert definition.Endpoint.Http.Url == "https://spectrum.example.com"
     assert definition.Endpoint.Http.Authorization.Value1.Token == "token"
     assert dict(definition.Endpoint.Http.Headers) == {"X-Tenant": "acme"}
@@ -104,7 +104,7 @@ async def test_register_sends_the_definition_for_the_event_store() -> None:
     request = add.call_args.args[0]
     assert request.EventStore == "store"
     assert [d.Name for d in request.ExternalServices] == ["Spectrum"]
-    assert request.ExternalServices[0].Endpoint.Type == contracts.Grpc
+    assert request.ExternalServices[0].Endpoint.Type == 3
 
 
 @pytest.mark.asyncio

@@ -28,6 +28,10 @@ from .connection import ChronicleConnection
 
 __all__ = ["ExternalServiceBuilder", "ExternalServices"]
 
+# The contracts this client installs may predate the gRPC endpoint type. Protobuf keeps an enum number it does not name,
+# so the type is spelled by its number, which is what ``externalservices_pb2.Grpc`` is in newer contracts.
+_GRPC = 3
+
 
 class ExternalServiceBuilder:
     """Configures one external service: an HTTP, gRPC or database endpoint. The last endpoint chosen wins."""
@@ -54,7 +58,7 @@ class ExternalServiceBuilder:
 
     def grpc(self, url: str) -> ExternalServiceBuilder:
         """A gRPC endpoint a capture can call a method on; the server must have gRPC server reflection enabled."""
-        self._type = contracts.Grpc
+        self._type = _GRPC
         self._url = url
         return self
 
@@ -113,7 +117,7 @@ class ExternalServiceBuilder:
         return self
 
     def _contract(self, name: str) -> contracts.ExternalServiceDefinition:
-        if self._type in (contracts.Http, contracts.Grpc):
+        if self._type in (contracts.Http, _GRPC):
             endpoint = contracts.ExternalServiceEndpoint(
                 Type=self._type,
                 Http=contracts.HttpEndpointConfiguration(
