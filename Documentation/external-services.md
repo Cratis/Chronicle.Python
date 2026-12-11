@@ -10,9 +10,7 @@ takes the service's name, which is also its id, and a function that configures t
 ```python
 await event_store.external_services.register(
     "CustomersApi",
-    lambda builder: builder.http("https://api.example.com")
-    .with_bearer_token(token)
-    .with_header("X-Tenant", "acme"),
+    lambda builder: builder.http("https://api.example.com").with_bearer_token(token).with_header("X-Tenant", "acme"),
 )
 ```
 
