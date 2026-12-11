@@ -14,6 +14,7 @@ from .constraints import Constraints
 from .event_sequences import EVENT_LOG, EventSequence
 from .event_sources import EventSources, event_source_definition_of, validate_definitions
 from .event_types import EventTypes
+from .external_services import ExternalServices
 from .observers import Observers
 from .projections import Projections
 from .reactors import Reactors
@@ -42,6 +43,7 @@ class EventStore:
         self.projections = Projections(connection, self.read_models, name, registrant)
         self.observers = Observers(connection, name, namespace)
         self.constraints = Constraints(connection, name)
+        self.external_services = ExternalServices(connection, name)
         self.event_log = EventSequence(
             connection, self.event_types, name, namespace, EVENT_LOG, event_sources=self.event_sources
         )
