@@ -1,7 +1,7 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Experimental Python client for Cratis Chronicle."""
+"""Python client for Cratis Chronicle."""
 
 from importlib.metadata import PackageNotFoundError, version
 

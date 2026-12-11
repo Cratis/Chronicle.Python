@@ -3,9 +3,9 @@ title: Get started with the Python client
 description: Add cratis-chronicle to a Python project, connect to a local Chronicle kernel, append events, and build read models with reducers, projections and reactors.
 ---
 
-Chronicle.Python is the experimental, async-first Python client for Cratis Chronicle. You describe events as
+Chronicle.Python is the async-first Python client for Cratis Chronicle. You describe events as
 dataclasses, append them to the event log, and let reducers, projections and reactors build read models and side
-effects from them. The API can still change without notice, and it is not published to PyPI.
+effects from them. It is not published to PyPI.
 
 The snippets below are excerpts of [`Samples/library`](https://github.com/Cratis/Chronicle.Python/blob/main/Samples/library/main.py), which runs all of them
 against a local kernel.

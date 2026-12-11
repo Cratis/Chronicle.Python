@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cratis-chronicle"
 dynamic = ["version"]
-description = "Experimental Python client for Cratis Chronicle"
+description = "Python client for Cratis Chronicle"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -23,7 +23,7 @@ keywords = [
     "async",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
