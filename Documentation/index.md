@@ -40,5 +40,6 @@ and walks through events, appends, reducers, projections, reactors and constrain
 ## Python-specific pages
 
 - [Connection strings](./connection-strings.md) — the `chronicle://` grammar, credentials and TLS options
+- [Rehearsals and branches](./rehearsals-and-branches.md) — work in a rehearsal or branch and tell which one an event came from
 - [Feature coverage](./feature-coverage.md) — what the client covers compared with the .NET client
 - [Building the Python client](./client-development-guide.md) — architecture, wire conventions and local development
