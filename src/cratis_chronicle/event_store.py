@@ -5,13 +5,16 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from cratis_chronicle_contracts import eventstores_pb2, eventstores_pb2_grpc, namespaces_pb2, namespaces_pb2_grpc
 
 from ._wire import ensure_command_succeeded
 from .artifacts import Artifacts
+from .branches import NAMESPACE_SEPARATOR, Branches, is_branch_namespace, reactor_runs_in_branch
 from .connection import ChronicleConnection
 from .constraints import Constraints
-from .event_sequences import EVENT_LOG, EventSequence
+from .event_sequences import EventLog, EventSequence
 from .event_sources import EventSources, event_source_definition_of, validate_definitions
 from .event_types import EventTypes
 from .external_services import ExternalServices
@@ -21,20 +24,36 @@ from .reactors import Reactors
 from .read_models import ReadModels
 from .reducers import Reducers
 
+if TYPE_CHECKING:
+    from .branches import ScopeOpener
+
 __all__ = ["DEFAULT_NAMESPACE", "EventStore"]
 
 DEFAULT_NAMESPACE = "Default"
 
 
 class EventStore:
-    """One event store and namespace. Get it from :meth:`cratis_chronicle.ChronicleClient.get_event_store`."""
+    """One event store and namespace. Get it from :meth:`cratis_chronicle.ChronicleClient.get_event_store`.
+
+    The event store of a rehearsal or branch, from :attr:`branches`, is addressed by the namespace the kernel keeps it
+    as. ``branch`` is the name of the branch it is the event store of, which decides the reactors that run in it.
+    """
 
     def __init__(
-        self, connection: ChronicleConnection, name: str, namespace: str = DEFAULT_NAMESPACE, *, registrant: str = ""
+        self,
+        connection: ChronicleConnection,
+        name: str,
+        namespace: str = DEFAULT_NAMESPACE,
+        *,
+        registrant: str = "",
+        open_scope: ScopeOpener | None = None,
+        branch: str | None = None,
     ) -> None:
         self.name = name
         self.namespace = namespace
+        self.branch = branch
         self._connection = connection
+        self.branches = Branches(connection, name, namespace, open_scope)
         self.event_types = EventTypes(connection, name)
         self.event_sources = EventSources(connection, name)
         self.read_models = ReadModels(connection, name, namespace, event_types=self.event_types)
@@ -44,8 +63,8 @@ class EventStore:
         self.observers = Observers(connection, name, namespace)
         self.constraints = Constraints(connection, name)
         self.external_services = ExternalServices(connection, name)
-        self.event_log = EventSequence(
-            connection, self.event_types, name, namespace, EVENT_LOG, event_sources=self.event_sources
+        self.event_log = EventLog(
+            connection, self.event_types, name, namespace, event_sources=self.event_sources, branches=self.branches
         )
 
     def __repr__(self) -> str:
@@ -68,6 +87,9 @@ class EventStore:
             eventstores_pb2.EnsureEventStoreRequest(Name=self.name)
         )
         ensure_command_succeeded(result, f"ensure the event store '{self.name}'")
+        if NAMESPACE_SEPARATOR in self.namespace:
+            # A rehearsal or branch: the kernel keeps it as part of the namespace it was started in.
+            return
         result = await self._connection.stub(namespaces_pb2_grpc.NamespacesStub).EnsureNamespace(
             namespaces_pb2.EnsureNamespaceRequest(EventStore=self.name, Namespace=self.namespace)
         )
@@ -89,7 +111,14 @@ class EventStore:
         for cls in artifacts.reducers:
             await self.reducers.register(create(cls))
         for cls in artifacts.reactors:
-            await self.reactors.register(create(cls))
+            if self._runs_here(cls):
+                await self.reactors.register(create(cls))
+
+    def _runs_here(self, reactor: type) -> bool:
+        # A branch is for trying things out without effects: only reactors opted in for the branch name run in it.
+        if not is_branch_namespace(self.namespace):
+            return True
+        return self.branch is not None and reactor_runs_in_branch(reactor, self.branch)
 
     async def stop(self) -> None:
         """Stop the reactors, reducers, and read model streams of this event store."""

@@ -52,6 +52,7 @@ class ChronicleClient:
         self._registrant = registrant if registrant is not None else _program_name()
         self._connect_timeout = connect_timeout
         self._event_stores: dict[tuple[str, str], EventStore] = {}
+        self._branch_names: dict[tuple[str, str], str] = {}
         self._lock = asyncio.Lock()
         self._connected = False
 
@@ -93,11 +94,24 @@ class ChronicleClient:
         async with self._lock:
             store = self._event_stores.get(key)
             if store is None:
-                store = EventStore(self._connection, name, namespace, registrant=self._registrant)
+                store = EventStore(
+                    self._connection,
+                    name,
+                    namespace,
+                    registrant=self._registrant,
+                    open_scope=lambda scoped, branch: self._open_scope(name, scoped, branch),
+                    branch=self._branch_names.get(key),
+                )
                 await store.ensure()
                 await store.register(self._artifacts if self._artifacts is not None else Artifacts.discover())
                 self._event_stores[key] = store
             return store
+
+    async def _open_scope(self, name: str, namespace: str, branch: str | None) -> EventStore:
+        # The event store of a rehearsal or branch is the event store of the namespace the kernel addresses it as.
+        if branch is not None:
+            self._branch_names.setdefault((name, namespace), branch)
+        return await self.get_event_store(name, namespace)
 
 
 def _program_name() -> str:

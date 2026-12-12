@@ -6,6 +6,19 @@
 from importlib.metadata import PackageNotFoundError, version
 
 from .artifacts import Artifacts
+from .branches import (
+    Branch,
+    Branches,
+    BranchesNotSupportedError,
+    BranchLease,
+    BranchNotFoundError,
+    BranchReference,
+    BranchStatus,
+    InvalidBranchLeaseError,
+    InvalidRehearsalNameError,
+    is_valid_rehearsal_name,
+    runs_in_branch,
+)
 from .client import ChronicleClient
 from .concepts import concept
 from .connection_string import (
@@ -49,6 +62,7 @@ from .event_sequences import (
     ConcurrencyScope,
     ConcurrencyViolation,
     ConstraintViolation,
+    EventLog,
     EventSequence,
     EventSequenceNumber,
     IdempotencyConflictReason,
@@ -120,6 +134,13 @@ __all__ = [
     "AppendResult",
     "AppendedEvent",
     "Artifacts",
+    "Branch",
+    "BranchLease",
+    "BranchNotFoundError",
+    "BranchReference",
+    "BranchStatus",
+    "Branches",
+    "BranchesNotSupportedError",
     "Causation",
     "ChronicleClient",
     "ChronicleCommandError",
@@ -136,6 +157,7 @@ __all__ = [
     "ConstraintViolation",
     "EventContext",
     "EventGenerationDelivery",
+    "EventLog",
     "EventSequence",
     "EventSequenceNumber",
     "EventSourceDefinition",
@@ -154,6 +176,8 @@ __all__ = [
     "IncompatibleServerError",
     "IncompleteCredentialsError",
     "InvalidArtifactError",
+    "InvalidBranchLeaseError",
+    "InvalidRehearsalNameError",
     "InvalidCredentialsEncodingError",
     "InvalidEventSourceDefinitionError",
     "InvalidHostError",
@@ -184,10 +208,12 @@ __all__ = [
     "event_source",
     "event_type",
     "identity",
+    "is_valid_rehearsal_name",
     "parse_connection_string",
     "projection",
     "reactor",
     "read_model",
     "reducer",
+    "runs_in_branch",
     "tag",
 ]

@@ -34,6 +34,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Compliance (PII) and encryption | Yes | Not yet |
 | Aggregates / unit of work / transactions | Yes | Not yet |
 | External services (HTTP, gRPC, database) | Yes | Registration covered, gRPC included: [External services](external-services.md) |
+| Rehearsals and branches | Yes | Covered: rehearsal registration and merge, branch start, renew, discard and merge, working in a rehearsal's or branch's event store, reactors opted in per branch name, and the rehearsal and branch on the event context. See [Rehearsals and branches](rehearsals-and-branches.md) |
 | Event seeding, jobs, webhooks, event store subscriptions | Yes | Not yet |
 | Observers management (replay, failed partitions) | Yes | [Observer operations](getting-started.md#observer-operations): state, replay, partition replay, failed partition history and retry, fast-forward |
 | Telemetry (OpenTelemetry) | Yes | Not yet |
