@@ -22,6 +22,7 @@ from ._wire import (
     parse_datetime,
     to_bcl_guid,
 )
+from .branches import Branch, Branches, BranchesNotSupportedError, BranchLease, BranchReference
 from .connection import ChronicleConnection
 from .correlation import current_causation, current_correlation_id, current_identity
 from .errors import ChronicleError
@@ -49,6 +50,7 @@ __all__ = [
     "ConcurrencyScope",
     "ConcurrencyViolation",
     "ConstraintViolation",
+    "EventLog",
     "EventSequence",
     "EventSequenceNumber",
     "IdempotencyConflictReason",
@@ -289,7 +291,19 @@ def event_context_from_contract(contract: Any, event_store: str = "", namespace:
         named_tags=tuple(NamedTag(tag.Name, tag.Value) for tag in getattr(contract, "NamedTags", ())),
         appended_generation=getattr(contract, "AppendedGeneration", 0) or None,
         event_source=getattr(contract, "EventSource", "") or None,
+        rehearsal=getattr(contract, "Rehearsal", "") or None,
+        branch=_branch_from_contract(contract),
     )
+
+
+def _branch_from_contract(contract: Any) -> BranchReference | None:
+    # The event sequences service carries the branch as two fields; the observation services as a message.
+    if getattr(contract, "BranchName", ""):
+        return BranchReference(contract.BranchName, contract.BranchId)
+    fields = contract.DESCRIPTOR.fields_by_name
+    if "Branch" in fields and contract.HasField("Branch") and contract.Branch.Name:
+        return BranchReference(contract.Branch.Name, contract.Branch.Id)
+    return None
 
 
 def _constraint_violations(violations: Iterable[Any]) -> tuple[ConstraintViolation, ...]:
@@ -977,3 +991,26 @@ def deserialize_event(
 def _join_event_type_ids(event_types: Iterable[type]) -> str:
     # The kernel takes filter event types as one comma-joined string, not a repeated field.
     return ",".join(event_type_of(cls).id for cls in event_types)
+
+
+class EventLog(EventSequence):
+    """The event log: the default event sequence of an event store, and the one branches are started from."""
+
+    def __init__(
+        self,
+        connection: ChronicleConnection,
+        event_types: EventTypes,
+        event_store: str,
+        namespace: str,
+        *,
+        event_sources: EventSources | None = None,
+        branches: Branches | None = None,
+    ) -> None:
+        super().__init__(connection, event_types, event_store, namespace, EVENT_LOG, event_sources=event_sources)
+        self._branches = branches
+
+    async def branch(self, name: str, branch_id: str, lease: BranchLease, *, tags: Iterable[str] = ()) -> Branch:
+        """Start a branch of the event log, held by ``lease``. The same as :meth:`Branches.start` from main."""
+        if self._branches is None:
+            raise BranchesNotSupportedError()
+        return await self._branches.start(name, branch_id, lease, tags=tags)

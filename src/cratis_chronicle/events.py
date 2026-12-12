@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypeVar, overload
 
+from .branches import BranchReference
 from .errors import UnknownEventTypeError
 from .tags import NamedTag
 
@@ -151,6 +152,8 @@ class EventContext:
     ``appended_generation`` is the generation originally appended, or ``None`` if the kernel did not record it
     or the service does not report it. It can differ from the delivered ``event_type.generation``.
     ``event_source`` is the registered definition name, or ``None`` for an append without definition routing.
+    ``rehearsal`` is the rehearsal the event was appended in, and ``branch`` the branch; ``None`` means production
+    and main.
     """
 
     event_type: EventType
@@ -171,6 +174,8 @@ class EventContext:
     named_tags: tuple[NamedTag, ...] = ()
     appended_generation: int | None = None
     event_source: str | None = None
+    rehearsal: str | None = None
+    branch: BranchReference | None = None
 
 
 @dataclass(frozen=True, slots=True)
