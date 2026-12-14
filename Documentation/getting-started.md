@@ -218,6 +218,32 @@ schedule carries the sequence number the event got. A refused delivery is retrie
 `FAILED` with its last error; scheduling the key again retries it. Every call raises `ScheduledAppendsNotSupportedError`, sending
 nothing, against a kernel that does not advertise the `scheduled-appends` capability.
 
+#### Scheduling together with an append
+
+A command that records a fact and the moment it ends makes two changes that belong together. As two calls they fail apart:
+schedule first and a refused append leaves a schedule for a trial that never started, append first and a crash leaves a trial
+that never ends. `append_many_with_schedules` sends both in one append and Chronicle commits them in one transaction: the events
+and the schedules exist together or not at all.
+
+```python
+from cratis_chronicle import ScheduledEvent
+
+result = await store.event_log.append_many_with_schedules(
+    vessel_id,
+    [TrialGranted(days=14)],
+    # The key comes from the business meaning. Granting again replaces the pending end.
+    [ScheduledEvent("trial:vessel-1", ends_at, vessel_id, TrialEnded(ends_at.isoformat()))],
+)
+result.raise_if_failed()
+```
+
+`result.schedules` has one `ScheduleResult` per schedule, in order. A refused event (a constraint, a concurrency check), a refused
+schedule (an invalid key, an unregistered type, personal or protected data) or a key that is being delivered right now makes the
+whole append fail with nothing appended or scheduled: `result.errors` starts with `SchedulesRefused` or `SchedulesDelivering`
+(retry the latter). A key can appear once in an append, and the append needs at least one event. It raises
+`ScheduledAppendsNotSupportedError`, sending nothing, against a kernel that does not also advertise `append-with-schedules`; it
+never falls back to two calls.
+
 ### Optimistic concurrency
 
 ```python

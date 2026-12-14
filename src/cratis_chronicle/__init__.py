@@ -106,6 +106,7 @@ from .scheduled_appends import (
     ScheduledAppend,
     ScheduledAppendsNotSupportedError,
     ScheduledAppendState,
+    ScheduledEvent,
     ScheduleResult,
     ScheduleStatus,
 )
@@ -232,6 +233,7 @@ __all__ = [
     "ScheduleResult",
     "ScheduledAppend",
     "ScheduledAppendsNotSupportedError",
+    "ScheduledEvent",
     "ScheduledAppendState",
     "ScheduleStatus",
 ]
