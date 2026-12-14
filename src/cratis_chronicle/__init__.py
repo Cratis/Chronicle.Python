@@ -99,6 +99,16 @@ from .projections import ProjectionBuilder, ProjectionRegistrationError, project
 from .reactors import reactor
 from .read_models import ReadModelChangeset, ReadModelChangeType, ReadModelSnapshot, read_model
 from .reducers import reducer
+from .scheduled_appends import (
+    SCHEDULED_APPENDS_CAPABILITY,
+    CancelResult,
+    CancelStatus,
+    ScheduledAppend,
+    ScheduledAppendsNotSupportedError,
+    ScheduledAppendState,
+    ScheduleResult,
+    ScheduleStatus,
+)
 from .tags import NamedTag, tag
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
 from .token_provider import DEFAULT_TOKEN_LIFETIME_SECONDS, OAuthTokenProvider
@@ -216,4 +226,12 @@ __all__ = [
     "reducer",
     "runs_in_branch",
     "tag",
+    "SCHEDULED_APPENDS_CAPABILITY",
+    "CancelResult",
+    "CancelStatus",
+    "ScheduleResult",
+    "ScheduledAppend",
+    "ScheduledAppendsNotSupportedError",
+    "ScheduledAppendState",
+    "ScheduleStatus",
 ]

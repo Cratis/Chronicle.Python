@@ -174,6 +174,50 @@ The result's `outcomes` and `sequence_numbers` are in input order on success. A 
 sequence numbers for some keys and commit the remaining events in one batch. Both methods require a kernel that
 supports keyed appends; older kernels reject the calls rather than appending without the keys.
 
+### Scheduled appends
+
+`schedule_append` makes Chronicle append an event when it is due. Chronicle stores the intent durably and appends the
+event itself, so you write no timer, poller or cron job, and nothing is lost when your application restarts or runs on
+several instances. A schedule is stored intent, not a future event: nothing takes a sequence number or reaches an
+observer until the event is due.
+
+```python
+from datetime import datetime, timedelta, timezone
+
+from cratis_chronicle import ScheduledAppendsNotSupportedError
+
+ends_at = datetime.now(timezone.utc) + timedelta(days=14)
+try:
+    result = await store.event_log.schedule_append(
+        "trial:vessel-1", ends_at, vessel_id, TrialEnded(ends_at.isoformat())
+    )
+except ScheduledAppendsNotSupportedError:
+    ...  # An older kernel; nothing was sent.
+else:
+    if not result.is_scheduled:
+        print(result.status, result.errors)
+```
+
+The key names the intent and is unique in the event sequence; choose it from the business meaning. Scheduling a pending key
+replaces it (the revision increases), scheduling the same content again returns `ALREADY_SCHEDULED` and changes nothing, and a key
+whose earlier schedule was delivered, cancelled or failed starts a new revision. A key that is being delivered returns
+`DELIVERING`; try again afterwards. A rejected event (an unregistered type, content that does not satisfy its schema, or personal
+or protected data, which Chronicle would hold unprotected until it is due) is reported as `REJECTED` with its `errors`.
+
+```python
+result = await store.event_log.cancel_scheduled_append("trial:vessel-1")
+result.is_cancelled  # True when the event is guaranteed never to be appended by this schedule
+
+schedule = await store.event_log.get_scheduled_append("trial:vessel-1")  # None when there is none
+failed = await store.event_log.get_scheduled_appends(state=ScheduledAppendState.FAILED)
+```
+
+A cancel and the delivery cannot both win; a schedule that is being delivered or was delivered is not cancelled, and the result
+says which. When the event is due Chronicle appends it once, as the identity that scheduled it, however delivery repeats; a delivered
+schedule carries the sequence number the event got. A refused delivery is retried with a growing delay and then stops as
+`FAILED` with its last error; scheduling the key again retries it. Every call raises `ScheduledAppendsNotSupportedError`, sending
+nothing, against a kernel that does not advertise the `scheduled-appends` capability.
+
 ### Optimistic concurrency
 
 ```python
