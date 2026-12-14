@@ -188,7 +188,9 @@ from cratis_chronicle import ScheduledAppendsNotSupportedError
 
 ends_at = datetime.now(timezone.utc) + timedelta(days=14)
 try:
-    result = await store.event_log.schedule_append("trial:vessel-1", ends_at, vessel_id, TrialEnded(ends_at.isoformat()))
+    result = await store.event_log.schedule_append(
+        "trial:vessel-1", ends_at, vessel_id, TrialEnded(ends_at.isoformat())
+    )
 except ScheduledAppendsNotSupportedError:
     ...  # An older kernel; nothing was sent.
 else:
