@@ -38,6 +38,17 @@ from .events import (
     Identity,
     event_type_of,
 )
+from .scheduled_appends import (
+    CancelResult,
+    ScheduledAppend,
+    ScheduledAppendState,
+    ScheduleResult,
+    cancel_result,
+    require_scheduled_appends,
+    schedule_result,
+    scheduled_append,
+    state_filter,
+)
 from .serialization import deserialize, to_json
 from .tags import NamedTag, _tags_of
 
@@ -620,6 +631,131 @@ class EventSequence:
         result = await getattr(self._stub, rpc_name)(request)
         ensure_command_succeeded(result, "append an event")
         return _append_result(result.Response, keyed=idempotency_key is not None)
+
+    async def schedule_append(
+        self,
+        key: str,
+        due: datetime,
+        event_source_id: str | uuid.UUID,
+        event: object,
+        *,
+        event_source: EventSourceReference | None = None,
+        event_stream: str | None = None,
+        event_source_type: str | None = None,
+        event_stream_type: str | None = None,
+        event_stream_id: str | None = None,
+        tags: Sequence[str] = (),
+        occurred: datetime | None = None,
+        subject: str | None = None,
+        named_tags: Sequence[NamedTag] | None = None,
+    ) -> ScheduleResult:
+        """Schedule an event to be appended when it is due.
+
+        Chronicle stores the intent durably and appends the event itself, so no timer, poller or cron job is needed
+        and nothing is lost when the application restarts.
+
+        ``key`` names the intent and is unique in the event sequence; choose it from the business meaning, such as
+        ``"trial:vessel-1"``. Scheduling a key that is pending replaces it, scheduling the same content again changes
+        nothing, and scheduling a key whose earlier schedule ended starts a new revision.
+
+        A schedule is stored intent, not a future event: nothing takes a sequence number or reaches an observer until
+        the event is due. The event is then appended once, as the identity that scheduled it, however delivery repeats.
+        It is held until it is due, so an event type with personal or protected data is rejected.
+
+        A rejected event is reported in the result (``status`` :attr:`ScheduleStatus.REJECTED` and its ``errors``), not
+        raised. Without ``occurred`` the event occurred when it was due.
+
+        Raises :class:`ScheduledAppendsNotSupportedError`, before anything is sent, when the kernel does not
+        advertise the ``scheduled-appends`` capability.
+        """
+        require_scheduled_appends(self._connection.capabilities)
+        if not key or not key.strip():
+            raise ValueError("A schedule key must not be empty or blank")
+        contract_tags = _named_tags_contract(named_tags)
+        source_id = str(event_source_id)
+        route = resolve_append_route(
+            self._event_sources, event_source, event_stream, event_source_type, event_stream_type
+        )
+        if route is not None:
+            event_source_type = route.source_type
+            event_stream_type = route.stream_type or event_stream_type
+        request = sequences_pb2.ScheduleAppendRequest(
+            EventStore=self._event_store,
+            Namespace=self._namespace,
+            EventSequenceId=self.id,
+            Key=key,
+            EventSourceId=source_id,
+            EventSourceType=event_source_type,
+            EventStreamType=event_stream_type,
+            EventStreamId=event_stream_id,
+            EventType=_event_type_contract(event_type_of(event)),
+            Content=to_json(event),
+            NamedTags=contract_tags,
+            CorrelationId=to_bcl_guid(current_correlation_id()),
+            Tags=_merge_tags(_tags_of(type(event)), tags),
+            Subject=subject or source_id,
+            Causation=[_causation_contract(link) for link in current_causation()],
+            CausedBy=_identity_contract(current_identity()),
+        )
+        request.Due.Value = format_datetime(due)
+        if route is not None:
+            request.EventSource = route.definition.name
+        if occurred is not None:
+            request.Occurred.Value = format_datetime(occurred)
+        result = await self._stub.ScheduleAppend(request)
+        ensure_command_succeeded(result, "schedule an append")
+        return schedule_result(result.Response)
+
+    async def cancel_scheduled_append(self, key: str) -> CancelResult:
+        """Cancel a scheduled append that is still pending, so its event is never appended.
+
+        A cancel and the delivery cannot both win: whichever Chronicle commits first decides. A schedule that is
+        already being delivered, or was delivered, is not cancelled, and the result says which.
+        """
+        require_scheduled_appends(self._connection.capabilities)
+        result = await self._stub.CancelScheduledAppend(
+            sequences_pb2.CancelScheduledAppendRequest(
+                EventStore=self._event_store, Namespace=self._namespace, EventSequenceId=self.id, Key=key
+            )
+        )
+        ensure_command_succeeded(result, "cancel a scheduled append")
+        return cancel_result(result.Response)
+
+    async def get_scheduled_append(self, key: str) -> ScheduledAppend | None:
+        """Get a scheduled append, or ``None`` when the key has none."""
+        require_scheduled_appends(self._connection.capabilities)
+        result = await self._stub.GetScheduledAppend(
+            sequences_pb2.GetScheduledAppendRequest(
+                EventStore=self._event_store, Namespace=self._namespace, EventSequenceId=self.id, Key=key
+            )
+        )
+        ensure_query_succeeded(result, "get a scheduled append")
+        return scheduled_append(result.Data) if result.HasField("Data") else None
+
+    async def get_scheduled_appends(
+        self,
+        *,
+        event_source_id: str | uuid.UUID | None = None,
+        state: ScheduledAppendState | None = None,
+        limit: int | None = None,
+    ) -> list[ScheduledAppend]:
+        """Get the scheduled appends of the event sequence, earliest due first.
+
+        ``limit`` defaults to 100 and is at most 1000.
+        """
+        require_scheduled_appends(self._connection.capabilities)
+        result = await self._stub.GetScheduledAppends(
+            sequences_pb2.GetScheduledAppendsRequest(
+                EventStore=self._event_store,
+                Namespace=self._namespace,
+                EventSequenceId=self.id,
+                EventSourceId=str(event_source_id) if event_source_id is not None else "",
+                State=state_filter(state),
+                Limit=limit or 0,
+            )
+        )
+        ensure_query_succeeded(result, "get scheduled appends")
+        return [scheduled_append(item) for item in result.Data]
 
     async def _batch_concurrency_scopes(
         self,
