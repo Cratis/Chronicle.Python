@@ -18,12 +18,38 @@ from .errors import ChronicleError
 #: The capability the kernel advertises from ``CheckCompatibility`` when it can store and deliver scheduled appends.
 SCHEDULED_APPENDS_CAPABILITY: Final = "scheduled-appends"
 
+#: The capability the kernel advertises when it commits scheduled appends together with the events of an append.
+APPEND_WITH_SCHEDULES_CAPABILITY: Final = "append-with-schedules"
+
 
 class ScheduledAppendsNotSupportedError(ChronicleError):
     """The connected kernel does not support scheduled appends. Nothing was scheduled."""
 
     def __init__(self) -> None:
         super().__init__("The Chronicle kernel does not support scheduled appends (it needs 19.244.0 or later).")
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledEvent:
+    """An event to append when it is due, committed with the events of :meth:`EventSequence.append_many_with_schedules`.
+
+    ``key`` names the schedule and is unique in the event sequence: a pending schedule of the same key is replaced,
+    and the same content again changes nothing. ``due`` is when the event is appended; a time in the past is appended
+    as soon as the kernel delivers it. ``event_source_id`` is the event source the event is appended to.
+    """
+
+    key: str
+    due: datetime
+    event_source_id: str
+    event: object
+    event_source: Any = None
+    event_stream: str | None = None
+    event_source_type: str | None = None
+    event_stream_type: str | None = None
+    event_stream_id: str | None = None
+    tags: tuple[str, ...] = ()
+    occurred: datetime | None = None
+    subject: str | None = None
 
 
 class ScheduleStatus(Enum):
@@ -148,6 +174,15 @@ _STATE_FILTER: Final[dict[ScheduledAppendState | None, sequences_pb2.ScheduledAp
     ScheduledAppendState.CANCELLED: sequences_pb2.ScheduledAppendStateFilter.SCHEDULED_APPEND_STATE_FILTER_Cancelled,
     ScheduledAppendState.FAILED: sequences_pb2.ScheduledAppendStateFilter.SCHEDULED_APPEND_STATE_FILTER_Failed,
 }
+
+
+def require_append_with_schedules(capabilities: object) -> None:
+    """Raise :class:`ScheduledAppendsNotSupportedError` unless the kernel commits schedules with an append.
+
+    There is no fallback to two calls: they would not be atomic.
+    """
+    if capabilities is None or APPEND_WITH_SCHEDULES_CAPABILITY not in capabilities:  # type: ignore[operator]
+        raise ScheduledAppendsNotSupportedError
 
 
 def require_scheduled_appends(capabilities: object) -> None:

@@ -42,8 +42,10 @@ from .scheduled_appends import (
     CancelResult,
     ScheduledAppend,
     ScheduledAppendState,
+    ScheduledEvent,
     ScheduleResult,
     cancel_result,
+    require_append_with_schedules,
     require_scheduled_appends,
     schedule_result,
     scheduled_append,
@@ -206,6 +208,8 @@ class AppendManyResult:
     outcomes: tuple[AppendOutcome, ...] = ()
     """Outcomes in request order for a keyed batch; empty for an unkeyed batch."""
     idempotency_conflicts: tuple[IdempotencyKeyConflict, ...] = ()
+    schedules: tuple[ScheduleResult, ...] = ()
+    """What happened to each scheduled append the append carried, in order; empty when it carried none."""
 
     @property
     def is_success(self) -> bool:
@@ -406,7 +410,15 @@ def _append_many_result(
         errors=tuple(response.Errors),
         outcomes=outcomes,
         idempotency_conflicts=idempotency_conflicts,
+        schedules=_schedule_results(response),
     )
+
+
+def _schedule_results(response: Any) -> tuple[ScheduleResult, ...]:
+    # Only a plain batch response carries schedules; a keyed batch response is a different message without the field.
+    if not isinstance(response, sequences_pb2.AppendManyResponse):
+        return ()
+    return tuple(schedule_result(schedule) for schedule in response.Schedules)
 
 
 def _merge_tags(static_tags: Iterable[str], tags: Sequence[str]) -> list[str]:
@@ -877,6 +889,7 @@ class EventSequence:
         occurred: datetime | None,
         *,
         named_tags: Sequence[sequences_pb2.NamedTag],
+        schedules: Sequence[sequences_pb2.ScheduledEvent] = (),
     ) -> AppendManyResult:
         occurred_contract = (
             sequences_pb2.SerializableDateTimeOffset(Value=format_datetime(occurred)) if occurred is not None else None
@@ -901,12 +914,88 @@ class EventSequence:
             CausedBy=_identity_contract(current_identity()),
             ConcurrencyScopes=await self._batch_concurrency_scopes(source_id, resolved, concurrency_scope),
         )
+        if schedules:
+            request.Schedules.extend(schedules)
         append = (
             self._stub.AppendManyForEventSourcesWithNamedTags if named_tags else self._stub.AppendManyForEventSources
         )
         result = await append(request)
         ensure_command_succeeded(result, "append events")
         return _append_many_result(result.Response)
+
+    async def append_many_with_schedules(
+        self,
+        event_source_id: str | uuid.UUID,
+        events: Sequence[object],
+        schedules: Sequence[ScheduledEvent],
+        *,
+        event_source: EventSourceReference | None = None,
+        event_stream: str | None = None,
+        event_stream_id: str | None = None,
+        tags: Sequence[str] = (),
+        concurrency_scope: ConcurrencyScope | None = None,
+        occurred: datetime | None = None,
+    ) -> AppendManyResult:
+        """Append events and schedule appends in one commit: they exist together or not at all.
+
+        Use it where a command records a fact and the moment it ends, such as ``TrialGranted`` with a scheduled
+        ``TrialExpired``. Two calls fail apart: schedule first and a refused append leaves a schedule for a trial that
+        never started; append first and a crash leaves a trial that never ends.
+
+        Everything the append refuses (a constraint, a concurrency check) refuses the schedules too, and everything a
+        schedule refuses (an invalid key, an unregistered event type, personal or protected data) refuses the append:
+        the result is not a success, its ``errors`` start with ``"SchedulesRefused"`` or ``"SchedulesDelivering"``
+        (a key is being delivered right now: retry), and nothing was appended or scheduled. ``schedules`` of a
+        successful result has one :class:`ScheduleResult` per schedule, in order.
+
+        ``events`` must not be empty, and a key can appear once in an append. Raises
+        :class:`ScheduledAppendsNotSupportedError`, before anything is sent, when the kernel does not advertise the
+        ``append-with-schedules`` capability; there is no fallback to two calls.
+        """
+        require_append_with_schedules(self._connection.capabilities)
+        if not events:
+            raise ValueError("An append that carries scheduled appends needs at least one event")
+        scheduled = list(schedules)
+        if any(not schedule.key or not schedule.key.strip() for schedule in scheduled):
+            raise ValueError("A schedule key must not be empty or blank")
+        if len({schedule.key for schedule in scheduled}) != len(scheduled):
+            raise ValueError("A key can be scheduled only once in an append")
+        source_id = str(event_source_id)
+        resolved = self._resolve_batch(events, event_source, event_stream, event_stream_id)
+        entries = [self._scheduled_event_contract(schedule) for schedule in scheduled]
+        return await self._append_many_for_event_sources(
+            source_id, resolved, tags, concurrency_scope, occurred, named_tags=(), schedules=entries
+        )
+
+    def _scheduled_event_contract(self, schedule: ScheduledEvent) -> sequences_pb2.ScheduledEvent:
+        source_id = str(schedule.event_source_id)
+        route = resolve_append_route(
+            self._event_sources,
+            schedule.event_source,
+            schedule.event_stream,
+            schedule.event_source_type,
+            schedule.event_stream_type,
+        )
+        occurred = (
+            sequences_pb2.SerializableDateTimeOffset(Value=format_datetime(schedule.occurred))
+            if schedule.occurred is not None
+            else None
+        )
+        entry = _event_for_source(
+            source_id,
+            schedule.event,
+            route,
+            schedule.event_stream_id,
+            occurred,
+            event_source_type=schedule.event_source_type,
+            event_stream_type=schedule.event_stream_type,
+            subject=schedule.subject,
+            tags=_merge_tags(_tags_of(type(schedule.event)), schedule.tags),
+        )
+        entry["Causation"] = [_causation_contract(link) for link in current_causation()]
+        contract = sequences_pb2.ScheduledEvent(Key=schedule.key, Event=entry)
+        contract.Due.Value = format_datetime(schedule.due)
+        return contract
 
     async def append_many_once(
         self,
