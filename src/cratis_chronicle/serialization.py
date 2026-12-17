@@ -97,6 +97,10 @@ def property_names(cls: type) -> dict[str, str]:
     return {name: camel_case(name) for name in _fields(cls)}
 
 
+# Decimals whose exponent lies beyond this many places travel in exponent notation instead of fixed point.
+_FIXED_POINT_LIMIT = 30
+
+
 def serialize(value: Any) -> Any:
     """Convert a value into JSON-compatible Python values, applying the wire conventions.
 
@@ -114,7 +118,11 @@ def _serialize(value: Any, *, exact_decimals: bool) -> Any:
         return value
     if isinstance(value, Decimal):
         if not value.is_finite():
+            if exact_decimals:
+                raise ValueError(f"The decimal '{value}' has no JSON number form")
             return float(value)
+        if exact_decimals and value.adjusted() > _FIXED_POINT_LIMIT:
+            return value
         if value == value.to_integral_value():
             return int(value)
         return value if exact_decimals else float(value)
@@ -152,7 +160,8 @@ def to_json(value: Any) -> str:
 def _dumps(value: Any) -> str:
     """Compact JSON, like ``json.dumps``, writing a fractional ``Decimal`` as a number with its exact digits."""
     if isinstance(value, Decimal):
-        return format(value, "f")
+        # Fixed point while it stays short; exponent notation otherwise, so the text cannot outgrow the digits.
+        return format(value, "f") if -_FIXED_POINT_LIMIT <= value.adjusted() <= _FIXED_POINT_LIMIT else str(value)
     if isinstance(value, dict):
         return "{" + ",".join(f"{json.dumps(key)}:{_dumps(item)}" for key, item in value.items()) + "}"
     if isinstance(value, list):
@@ -209,7 +218,8 @@ def deserialize(target: Any, data: Any) -> Any:
     if target is bool or target is str:
         return target(_untyped(data))
     if target is int:
-        return int(data)
+        # A fractional wire number converts to int through float, as before exact decimals were kept.
+        return int(float(data) if isinstance(data, Decimal) else data)
     if target is float:
         return float(data)
     if target is Decimal:
