@@ -43,7 +43,7 @@ from .observation import (
     keep_observing,
 )
 from .read_models import ReadModelDescriptor, ReadModelObserverType, ReadModels, read_model_descriptor_of
-from .serialization import deserialize, load_json, to_json
+from .serialization import from_wire, load_json, to_json
 from .tags import _tags_of
 
 __all__ = ["ReducerDescriptor", "Reducers", "reducer", "reducer_descriptor_of", "registered_reducers"]
@@ -240,7 +240,7 @@ class Reducers:
         last = NONE_OBSERVED
         try:
             data = load_json(initial_state) if initial_state else None
-            state = deserialize(model, data) if data else None
+            state = from_wire(model, data) if data else None
         except Exception as error:  # noqa: BLE001 - an unreadable state fails the partition
             return PartitionOutcome.failure(partition, last, error)
         for appended in events:

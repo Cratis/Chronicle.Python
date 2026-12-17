@@ -193,35 +193,50 @@ def _is_union(origin: Any) -> bool:
 
 def deserialize(target: Any, data: Any) -> Any:
     """Convert JSON-compatible data into an instance of ``target``, the reverse of :func:`serialize`."""
+    return _deserialize(target, data, wire=False)
+
+
+def from_wire(target: Any, data: Any) -> Any:
+    """Like :func:`deserialize`, for data parsed by :func:`load_json`: fractional numbers kept exact as ``Decimal``
+    become ``float`` again wherever the target does not ask for a ``Decimal``."""
+    return _deserialize(target, data, wire=True)
+
+
+def _same(data: Any) -> Any:
+    return data
+
+
+def _deserialize(target: Any, data: Any, *, wire: bool) -> Any:
+    plain = _untyped if wire else _same
     if target is Any or target is object:
-        return _untyped(data)
+        return plain(data)
     origin = get_origin(target)
     if _is_union(origin):
         arguments = [argument for argument in get_args(target) if argument is not type(None)]
         if data is None:
             return None
-        return deserialize(arguments[0], data) if len(arguments) == 1 else _untyped(data)
+        return _deserialize(arguments[0], data, wire=wire) if len(arguments) == 1 else plain(data)
     if data is None:
         return None
     if origin in (list, set, frozenset, tuple) or target in (list, set, frozenset, tuple):
         item_arguments = get_args(target)
         item_type = item_arguments[0] if item_arguments else Any
-        items = [deserialize(item_type, item) for item in data]
+        items = [_deserialize(item_type, item, wire=wire) for item in data]
         container = origin or target
         return items if container is list else container(items)
     if origin is dict or target is dict:
         dict_arguments = get_args(target)
         value_type = dict_arguments[1] if len(dict_arguments) == 2 else Any
-        return {key: deserialize(value_type, item) for key, item in data.items()}
+        return {key: _deserialize(value_type, item, wire=wire) for key, item in data.items()}
     if origin is not None or not isinstance(target, type):
-        return _untyped(data)
+        return plain(data)
     if issubclass(target, enum.Enum):
-        return target(_untyped(data))
+        return target(plain(data))
     if target is bool or target is str:
-        return target(_untyped(data))
+        return target(plain(data))
     if target is int:
         # A fractional wire number converts to int through float, as before exact decimals were kept.
-        return int(float(data) if isinstance(data, Decimal) else data)
+        return int(float(data) if wire and isinstance(data, Decimal) else data)
     if target is float:
         return float(data)
     if target is Decimal:
@@ -238,10 +253,10 @@ def deserialize(target: Any, data: Any) -> Any:
         return parse_timedelta(str(data))
     concept_type = getattr(target, "__concept__", None)
     if concept_type is not None:
-        return cast(Any, target)(deserialize(concept_type, data))
+        return cast(Any, target)(_deserialize(concept_type, data, wire=wire))
     if isinstance(data, dict):
         values = {
-            name: deserialize(hint, data[camel_case(name)])
+            name: _deserialize(hint, data[camel_case(name)], wire=wire)
             for name, hint in _fields(target).items()
             if camel_case(name) in data
         }
@@ -251,9 +266,9 @@ def deserialize(target: Any, data: Any) -> Any:
         for name, item in values.items():
             setattr(instance, name, item)
         return instance
-    return _untyped(data)
+    return plain(data)
 
 
 def from_json(target: type[T], text: str) -> T:
     """Deserialize a JSON string into an instance of ``target``. See :func:`deserialize`."""
-    return cast(T, deserialize(target, load_json(text)))
+    return cast(T, from_wire(target, load_json(text)))

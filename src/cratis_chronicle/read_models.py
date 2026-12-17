@@ -29,7 +29,7 @@ from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_co
 from .event_types import EventTypes
 from .events import AppendedEvent
 from .schemas import json_schema_text
-from .serialization import deserialize, from_json, load_json
+from .serialization import from_json, from_wire, load_json
 
 __all__ = [
     "ReadModelChangeType",
@@ -259,7 +259,7 @@ class ReadModels:
         data = load_json(response.ReadModel)
         if not data:
             return None
-        return deserialize(cls, data)  # type: ignore[no-any-return]
+        return from_wire(cls, data)  # type: ignore[no-any-return]
 
     async def get_all_instances(
         self, cls: type[T], *, event_sequence_id: str = EVENT_LOG, event_count: int | None = None
