@@ -7,12 +7,13 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
 from cratis_chronicle import concept
 from cratis_chronicle.schemas import json_schema
-from cratis_chronicle.serialization import format_timedelta, from_json, parse_timedelta, to_json
+from cratis_chronicle.serialization import deserialize, format_timedelta, from_json, parse_timedelta, to_json
 
 
 @concept
@@ -144,3 +145,11 @@ class Count:
 
 def test_a_fractional_number_read_into_an_int_converts_as_a_float_does() -> None:
     assert from_json(Count, '{"value":0.99999999999999999}').value == 1
+
+
+def test_deserialize_keeps_a_decimal_handed_to_it_by_a_direct_caller() -> None:
+    exact = Decimal("0.99999999999999999")
+
+    assert deserialize(int, exact) == 0
+    assert deserialize(Any, exact) is exact
+    assert deserialize(dict, {"rate": exact}) == {"rate": exact}
