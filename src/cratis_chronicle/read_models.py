@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import enum
-import json
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -30,7 +29,7 @@ from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_co
 from .event_types import EventTypes
 from .events import AppendedEvent
 from .schemas import json_schema_text
-from .serialization import deserialize, from_json
+from .serialization import deserialize, from_json, load_json
 
 __all__ = [
     "ReadModelChangeType",
@@ -257,7 +256,7 @@ class ReadModels:
         )
         if not response.ReadModel or response.ReadModel == "null":
             return None
-        data = json.loads(response.ReadModel)
+        data = load_json(response.ReadModel)
         if not data:
             return None
         return deserialize(cls, data)  # type: ignore[no-any-return]

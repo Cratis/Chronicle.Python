@@ -89,3 +89,26 @@ def test_the_schema_names_properties_like_the_wire_and_describes_concepts_as_the
     assert schema["properties"]["address"]["properties"] == {"streetName": {"type": "string"}}
     assert schema["properties"]["agent"] == {"type": ["string", "null"]}
     assert "agent" not in schema["required"] and "fullName" in schema["required"]
+
+
+@dataclass
+class Payment:
+    amount: Decimal
+    rate: float
+
+
+def test_a_high_precision_decimal_travels_as_a_number_with_its_exact_digits() -> None:
+    text = to_json(Payment(amount=Decimal("1234567890.123456789"), rate=0.1))
+
+    assert text == '{"amount":1234567890.123456789,"rate":0.1}'
+
+
+def test_a_high_precision_decimal_reads_back_unchanged_and_a_float_stays_a_float() -> None:
+    payment = from_json(Payment, '{"amount":1234567890.123456789,"rate":0.1}')
+
+    assert payment == Payment(amount=Decimal("1234567890.123456789"), rate=0.1)
+    assert type(payment.rate) is float
+
+
+def test_untyped_fractional_numbers_read_as_floats() -> None:
+    assert from_json(dict, '{"rate":0.1,"items":[2.5]}') == {"rate": 0.1, "items": [2.5]}
