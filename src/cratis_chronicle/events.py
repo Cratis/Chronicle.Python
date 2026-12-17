@@ -171,8 +171,9 @@ class EventContext:
     tags: tuple[str, ...] = ()
     subject: str = ""
     observation_state: EventObservationState = EventObservationState.NONE
-    named_tags: tuple[NamedTag, ...] = ()
+    # Fields added after v1.0.0 go after appended_generation, which v1.0.0 callers pass as the 16th positional argument.
     appended_generation: int | None = None
+    named_tags: tuple[NamedTag, ...] = ()
     event_source: str | None = None
     rehearsal: str | None = None
     branch: BranchReference | None = None

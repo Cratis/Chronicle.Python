@@ -51,7 +51,7 @@ from .scheduled_appends import (
     scheduled_append,
     state_filter,
 )
-from .serialization import deserialize, to_json
+from .serialization import from_wire, load_json, to_json
 from .tags import NamedTag, _tags_of
 
 __all__ = [
@@ -1206,11 +1206,9 @@ def deserialize_event(
     ``event_class`` decodes into that class instead of the one known for ``event_type_id``. Pinned observers pass their
     handler's class, because the kernel delivers content in the generation that class declares.
     """
-    import json
-
-    data = json.loads(content) if content else {}
+    data = load_json(content) if content else {}
     cls = event_class if event_class is not None else event_types.type_for(event_type_id)
-    return deserialize(cls, data) if cls is not None else data
+    return from_wire(cls if cls is not None else Any, data)
 
 
 def _join_event_type_ids(event_types: Iterable[type]) -> str:

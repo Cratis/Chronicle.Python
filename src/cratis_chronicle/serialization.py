@@ -6,7 +6,8 @@
 Events and read models are plain dataclasses (or classes with type-annotated attributes). On the wire Chronicle uses
 camelCase property names, like the .NET client, so ``first_name`` travels as ``firstName``. UUIDs are canonical
 strings, datetimes ISO 8601, dates and times ISO 8601, timedeltas the .NET ``[-][d.]hh:mm:ss[.fffffff]`` form,
-enums their value and :class:`decimal.Decimal` a number.
+enums their value and :class:`decimal.Decimal` a number. :func:`to_json` writes a ``Decimal`` with its exact digits, and
+:func:`from_json` reads a ``Decimal`` property from the exact digits on the wire.
 """
 
 from __future__ import annotations
@@ -96,16 +97,37 @@ def property_names(cls: type) -> dict[str, str]:
     return {name: camel_case(name) for name in _fields(cls)}
 
 
+# Decimals whose exponent lies beyond this many places travel in exponent notation instead of fixed point.
+_FIXED_POINT_LIMIT = 30
+# Whole decimals up to this many digits travel as exact integers; Python refuses to print far longer ints.
+_INTEGER_DIGITS_LIMIT = 4000
+
+
 def serialize(value: Any) -> Any:
-    """Convert a value into JSON-compatible Python values, applying the wire conventions."""
+    """Convert a value into JSON-compatible Python values, applying the wire conventions.
+
+    A fractional :class:`decimal.Decimal` becomes the nearest ``float``; :func:`to_json` keeps its exact digits.
+    """
+    return _serialize(value, exact_decimals=False)
+
+
+def _serialize(value: Any, *, exact_decimals: bool) -> Any:
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, enum.Enum):
-        return serialize(value.value)
+        return _serialize(value.value, exact_decimals=exact_decimals)
     if isinstance(value, (int, float)):
         return value
     if isinstance(value, Decimal):
-        return float(value) if value != value.to_integral_value() else int(value)
+        if not value.is_finite():
+            if exact_decimals:
+                raise ValueError(f"The decimal '{value}' has no JSON number form")
+            return float(value)
+        if exact_decimals and value.adjusted() > _INTEGER_DIGITS_LIMIT:
+            return value
+        if value == value.to_integral_value():
+            return int(value)
+        return value if exact_decimals else float(value)
     if isinstance(value, uuid.UUID):
         return str(value)
     if isinstance(value, datetime):
@@ -115,20 +137,54 @@ def serialize(value: Any) -> Any:
     if isinstance(value, timedelta):
         return format_timedelta(value)
     if isinstance(value, dict):
-        return {str(serialize(key)): serialize(item) for key, item in value.items()}
+        return {
+            str(_serialize(key, exact_decimals=False)): _serialize(item, exact_decimals=exact_decimals)
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [serialize(item) for item in value]
+        return [_serialize(item, exact_decimals=exact_decimals) for item in value]
     if dataclasses.is_dataclass(value) or hasattr(type(value), "__annotations__"):
         cls = type(value)
         if hasattr(cls, "__concept__"):
-            return serialize(value.value)
-        return {camel_case(name): serialize(getattr(value, name, None)) for name in _fields(cls)}
+            return _serialize(value.value, exact_decimals=exact_decimals)
+        return {
+            camel_case(name): _serialize(getattr(value, name, None), exact_decimals=exact_decimals)
+            for name in _fields(cls)
+        }
     raise TypeError(f"Values of type '{type(value).__qualname__}' cannot be serialized")
 
 
 def to_json(value: Any) -> str:
-    """Serialize a value to a JSON string. See :func:`serialize`."""
-    return json.dumps(serialize(value), separators=(",", ":"))
+    """Serialize a value to a JSON string. See :func:`serialize`; a ``Decimal`` keeps its exact digits."""
+    return _dumps(_serialize(value, exact_decimals=True))
+
+
+def _dumps(value: Any) -> str:
+    """Compact JSON, like ``json.dumps``, writing a fractional ``Decimal`` as a number with its exact digits."""
+    if isinstance(value, Decimal):
+        # Fixed point while it stays short; exponent notation otherwise, so the text cannot outgrow the digits.
+        return format(value, "f") if -_FIXED_POINT_LIMIT <= value.adjusted() <= _FIXED_POINT_LIMIT else str(value)
+    if isinstance(value, dict):
+        return "{" + ",".join(f"{json.dumps(key)}:{_dumps(item)}" for key, item in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_dumps(item) for item in value) + "]"
+    return json.dumps(value)
+
+
+def load_json(text: str) -> Any:
+    """Parse JSON from the wire, keeping fractional numbers' exact digits as ``Decimal`` for :func:`deserialize`."""
+    return json.loads(text, parse_float=Decimal)
+
+
+def _untyped(data: Any) -> Any:
+    """Plain JSON values, with the fractional numbers :func:`load_json` kept exact as ordinary floats."""
+    if isinstance(data, Decimal):
+        return float(data)
+    if isinstance(data, dict):
+        return {key: _untyped(item) for key, item in data.items()}
+    if isinstance(data, list):
+        return [_untyped(item) for item in data]
+    return data
 
 
 def _is_union(origin: Any) -> bool:
@@ -137,36 +193,50 @@ def _is_union(origin: Any) -> bool:
 
 def deserialize(target: Any, data: Any) -> Any:
     """Convert JSON-compatible data into an instance of ``target``, the reverse of :func:`serialize`."""
+    return _deserialize(target, data, wire=False)
+
+
+def from_wire(target: Any, data: Any) -> Any:
+    """Like :func:`deserialize`, for data parsed by :func:`load_json`: fractional numbers kept exact as ``Decimal``
+    become ``float`` again wherever the target does not ask for a ``Decimal``."""
+    return _deserialize(target, data, wire=True)
+
+
+def _same(data: Any) -> Any:
+    return data
+
+
+def _deserialize(target: Any, data: Any, *, wire: bool) -> Any:
+    plain = _untyped if wire else _same
     if target is Any or target is object:
-        return data
+        return plain(data)
     origin = get_origin(target)
     if _is_union(origin):
         arguments = [argument for argument in get_args(target) if argument is not type(None)]
         if data is None:
             return None
-        return deserialize(arguments[0], data) if len(arguments) == 1 else data
+        return _deserialize(arguments[0], data, wire=wire) if len(arguments) == 1 else plain(data)
     if data is None:
         return None
     if origin in (list, set, frozenset, tuple) or target in (list, set, frozenset, tuple):
         item_arguments = get_args(target)
         item_type = item_arguments[0] if item_arguments else Any
-        items = [deserialize(item_type, item) for item in data]
+        items = [_deserialize(item_type, item, wire=wire) for item in data]
         container = origin or target
         return items if container is list else container(items)
     if origin is dict or target is dict:
         dict_arguments = get_args(target)
         value_type = dict_arguments[1] if len(dict_arguments) == 2 else Any
-        return {key: deserialize(value_type, item) for key, item in data.items()}
-    if origin is not None:
-        return data
-    if not isinstance(target, type):
-        return data
+        return {key: _deserialize(value_type, item, wire=wire) for key, item in data.items()}
+    if origin is not None or not isinstance(target, type):
+        return plain(data)
     if issubclass(target, enum.Enum):
-        return target(data)
+        return target(plain(data))
     if target is bool or target is str:
-        return target(data)
+        return target(plain(data))
     if target is int:
-        return int(data)
+        # A fractional wire number converts to int through float, as before exact decimals were kept.
+        return int(float(data) if wire and isinstance(data, Decimal) else data)
     if target is float:
         return float(data)
     if target is Decimal:
@@ -183,10 +253,10 @@ def deserialize(target: Any, data: Any) -> Any:
         return parse_timedelta(str(data))
     concept_type = getattr(target, "__concept__", None)
     if concept_type is not None:
-        return cast(Any, target)(deserialize(concept_type, data))
+        return cast(Any, target)(_deserialize(concept_type, data, wire=wire))
     if isinstance(data, dict):
         values = {
-            name: deserialize(hint, data[camel_case(name)])
+            name: _deserialize(hint, data[camel_case(name)], wire=wire)
             for name, hint in _fields(target).items()
             if camel_case(name) in data
         }
@@ -196,9 +266,9 @@ def deserialize(target: Any, data: Any) -> Any:
         for name, item in values.items():
             setattr(instance, name, item)
         return instance
-    return data
+    return plain(data)
 
 
 def from_json(target: type[T], text: str) -> T:
     """Deserialize a JSON string into an instance of ``target``. See :func:`deserialize`."""
-    return cast(T, deserialize(target, json.loads(text)))
+    return cast(T, from_wire(target, load_json(text)))
