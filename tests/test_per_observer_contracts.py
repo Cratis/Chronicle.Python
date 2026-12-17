@@ -26,6 +26,7 @@ from cratis_chronicle import EventGenerationDelivery, event_type, parse_connecti
 from cratis_chronicle.connection import ChronicleConnection, ConnectionLifecycle
 from cratis_chronicle.event_sequences import EventSequence, event_context_from_contract
 from cratis_chronicle.event_types import EventTypes
+from cratis_chronicle.events import EventContext, EventObservationState, EventType
 from cratis_chronicle.reactors import Reactors
 from cratis_chronicle.read_models import ReadModels
 from cratis_chronicle.reducers import Reducers
@@ -353,3 +354,12 @@ async def test_observer_registration_sends_class_tags(
         assert list(definition.Tags) == expected_tags
     finally:
         await observers.stop()
+
+
+def test_event_context_keeps_the_released_positional_order() -> None:
+    context = EventContext(
+        EventType("id", 1), "source", 1, None, "", "", "", "", "", None, (), None, (), "", EventObservationState.NONE, 2
+    )
+
+    assert context.appended_generation == 2
+    assert context.named_tags == ()
