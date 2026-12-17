@@ -99,6 +99,8 @@ def property_names(cls: type) -> dict[str, str]:
 
 # Decimals whose exponent lies beyond this many places travel in exponent notation instead of fixed point.
 _FIXED_POINT_LIMIT = 30
+# Whole decimals up to this many digits travel as exact integers; Python refuses to print far longer ints.
+_INTEGER_DIGITS_LIMIT = 4000
 
 
 def serialize(value: Any) -> Any:
@@ -121,7 +123,7 @@ def _serialize(value: Any, *, exact_decimals: bool) -> Any:
             if exact_decimals:
                 raise ValueError(f"The decimal '{value}' has no JSON number form")
             return float(value)
-        if exact_decimals and value.adjusted() > _FIXED_POINT_LIMIT:
+        if exact_decimals and value.adjusted() > _INTEGER_DIGITS_LIMIT:
             return value
         if value == value.to_integral_value():
             return int(value)

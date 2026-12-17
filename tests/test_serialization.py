@@ -133,6 +133,10 @@ def test_a_decimal_with_an_extreme_exponent_stays_as_short_as_its_digits(value: 
     assert from_json(Payment, text).amount == Decimal(value)
 
 
+def test_a_large_whole_decimal_travels_as_an_exact_integer() -> None:
+    assert from_json(dict, to_json({"n": Decimal("1E31")})) == {"n": 10**31}
+
+
 @dataclass
 class Count:
     value: int
