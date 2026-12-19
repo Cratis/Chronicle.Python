@@ -40,6 +40,7 @@ dependencies = [
     # gRPC stubs from the committed .proto files, so the install needs network access to GitHub and git on the PATH.
     "cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@main#subdirectory=Source/Clients/Python",
     "grpcio>=1.83.0,<2",
+    "opentelemetry-api>=1.28,<2",
     "protobuf>=7.35.1,<8",
 ]
 
@@ -47,6 +48,7 @@ dependencies = [
 dev = [
     "build",
     "mypy",
+    "opentelemetry-sdk>=1.28,<2",
     "pytest-asyncio",
     "pytest",
     "pytest-cov",

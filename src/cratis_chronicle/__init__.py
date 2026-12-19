@@ -3,8 +3,7 @@
 
 """Python client for Cratis Chronicle."""
 
-from importlib.metadata import PackageNotFoundError, version
-
+from ._version import CLIENT_VERSION as __version__
 from .artifacts import Artifacts
 from .branches import (
     Branch,
@@ -111,13 +110,9 @@ from .scheduled_appends import (
     ScheduleStatus,
 )
 from .tags import NamedTag, tag
+from .telemetry import WellKnownTelemetryNames
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
 from .token_provider import DEFAULT_TOKEN_LIFETIME_SECONDS, OAuthTokenProvider
-
-try:
-    __version__ = version("cratis-chronicle")
-except PackageNotFoundError:
-    __version__ = "0.0.0"
 
 __all__ = [
     "DEFAULT_TOKEN_LIFETIME_SECONDS",
@@ -211,6 +206,7 @@ __all__ = [
     "UnknownEventTypeError",
     "UnsupportedOptionError",
     "UnsupportedSchemeError",
+    "WellKnownTelemetryNames",
     "__version__",
     "causation",
     "concept",

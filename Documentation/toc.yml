@@ -12,6 +12,8 @@
   href: external-services.md
 - name: Rehearsals and Branches
   href: rehearsals-and-branches.md
+- name: OpenTelemetry
+  href: telemetry.md
 - name: Feature Coverage
   href: feature-coverage.md
 - name: Building the Client

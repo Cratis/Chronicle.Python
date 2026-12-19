@@ -24,6 +24,7 @@ from typing import Any, TypeVar, cast, overload
 from cratis_chronicle_contracts import observation_reactors_pb2 as contracts
 from cratis_chronicle_contracts import observation_reactors_pb2_grpc
 
+from ._telemetry import observer_handling
 from .connection import ChronicleConnection
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
@@ -173,13 +174,14 @@ class Reactors:
                 return None
             if message.Partitions:
                 outcomes = [
-                    await self._observe(instance, handlers, p.Partition, p.Events, pinned) for p in message.Partitions
+                    await self._observe(instance, handlers, p.Partition, p.Events, descriptor)
+                    for p in message.Partitions
                 ]
                 result = contracts.ReactorResult(
                     DeliveryId=message.DeliveryId, Partitions=[_partition_result(outcome) for outcome in outcomes]
                 )
             else:
-                outcome = await self._observe(instance, handlers, message.Partition, message.Events, pinned)
+                outcome = await self._observe(instance, handlers, message.Partition, message.Events, descriptor)
                 result = contracts.ReactorResult(
                     DeliveryId=message.DeliveryId,
                     Partition=outcome.partition,
@@ -197,21 +199,28 @@ class Reactors:
         )
 
     async def _observe(
-        self, instance: object, handlers: dict[str, HandlerMethod], partition: str, events: Any, pinned: bool
+        self,
+        instance: object,
+        handlers: dict[str, HandlerMethod],
+        partition: str,
+        events: Any,
+        descriptor: ReactorDescriptor,
     ) -> PartitionOutcome:
+        pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
         last = NONE_OBSERVED
         for appended in events:
             context = event_context_from_contract(appended.Context, self._event_store, self._namespace)
             handler = handlers.get(context.event_type.id)
             if handler is not None:
                 try:
-                    event = deserialize_event(
-                        self._event_types,
-                        context.event_type.id,
-                        appended.Content,
-                        event_class=handler.event_class if pinned else None,
-                    )
-                    await invoke_handler(instance, handler, event, context)
+                    with observer_handling("reactor", descriptor.id, descriptor.event_sequence_id, context):
+                        event = deserialize_event(
+                            self._event_types,
+                            context.event_type.id,
+                            appended.Content,
+                            event_class=handler.event_class if pinned else None,
+                        )
+                        await invoke_handler(instance, handler, event, context)
                 except Exception as error:  # noqa: BLE001 - a failing handler fails its partition
                     return PartitionOutcome.failure(partition, last, error)
             last = context.sequence_number
