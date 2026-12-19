@@ -95,6 +95,7 @@ from .observers import (
     ObserverState,
     PartitionRetryOutcome,
 )
+from .patterns import BehaviorPattern, FacetName, FacetSet, Patterns, TimeBucket, to_time_bucket
 from .projections import ProjectionBuilder, ProjectionRegistrationError, projection
 from .reactors import reactor
 from .read_models import ReadModelChangeset, ReadModelChangeType, ReadModelSnapshot, read_model
@@ -145,6 +146,7 @@ __all__ = [
     "AppendResult",
     "AppendedEvent",
     "Artifacts",
+    "BehaviorPattern",
     "Branch",
     "BranchLease",
     "BranchNotFoundError",
@@ -176,6 +178,8 @@ __all__ = [
     "EventStore",
     "EventStreamDefinition",
     "EventType",
+    "FacetName",
+    "FacetSet",
     "FailedPartition",
     "FailedPartitionAttempt",
     "FailureKind",
@@ -200,12 +204,14 @@ __all__ = [
     "ObserverState",
     "Observers",
     "PartitionRetryOutcome",
+    "Patterns",
     "ProjectionBuilder",
     "ProjectionRegistrationError",
     "ReadModelChangeType",
     "ReadModelChangeset",
     "ReadModelSnapshot",
     "Routed",
+    "TimeBucket",
     "UnknownEventSourceError",
     "UnknownEventStreamError",
     "UnknownEventTypeError",
@@ -227,6 +233,7 @@ __all__ = [
     "reducer",
     "runs_in_branch",
     "tag",
+    "to_time_bucket",
     "SCHEDULED_APPENDS_CAPABILITY",
     "CancelResult",
     "CancelStatus",
