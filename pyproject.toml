@@ -83,6 +83,8 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+# Installed AI guidance is managed elsewhere; its Markdown snippets are not project code.
+extend-exclude = [".cratis", ".pi", ".claude", ".agents", ".codex", ".cursor", ".opencode", ".ai-work"]
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "UP"]
