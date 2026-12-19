@@ -1,3 +1,4 @@
-```text
-The Python client does not support this workflow yet.
+```python
+# Order is a registered materialized read model. The default is up to 50 instances.
+orders = await store.read_models.get_instances(Order)
 ```
