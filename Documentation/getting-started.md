@@ -397,6 +397,37 @@ Same-named properties are mapped automatically unless `builder.no_auto_map()` is
 `set_value`, `set(..., from_context="occurred")`, `add`, `subtract`, `decrement`, `count`, `join` for events of other
 event sources, and `children` for collections.
 
+### Model-bound projections
+
+The read model class can describe its projection itself. Class decorators name the events it is built from or removed
+with, and markers in `typing.Annotated` say how a field gets its value:
+
+```python
+from datetime import datetime
+from typing import Annotated
+
+from cratis_chronicle import from_event, increment, removed_with, set_from, set_from_context
+
+
+@from_event(BookAdded)
+@removed_with(BookRemoved)
+@dataclass
+class Book:
+    title: str = ""
+    author: str = ""
+    added: Annotated[datetime | None, set_from_context(BookAdded, "occurred")] = None
+    times_borrowed: Annotated[int, increment(BookBorrowed)] = 0
+    last_borrower: Annotated[str, set_from(BookBorrowed, "borrower")] = ""
+```
+
+The kernel receives the same definition as from the equivalent declarative projection, with the read model id as the
+projection id. Same-named properties are mapped automatically unless the class is decorated with `@no_auto_map`;
+`not_projected` keeps a field out of auto-mapping. The field markers are `set_from`, `set_from_context`,
+`set_from_event_source_id`, `set_value`, `add_from`, `subtract_from`, `increment`, `decrement`, `count`, `join` and
+`children_from` (with `removed_with` on the same field to remove a child). Every class decorator registers the read
+model as a projection; a read model with field markers only needs `@model_bound`, which also sets the projection id and
+event sequence. `@not_rewindable` stops replays.
+
 ## Reactors
 
 A reactor runs side effects as events are appended:
