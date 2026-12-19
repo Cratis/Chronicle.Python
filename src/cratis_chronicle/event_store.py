@@ -103,9 +103,9 @@ class EventStore:
         Event types go first, since everything else refers to them; observers start last.
         """
         sources = validate_definitions(event_source_definition_of(source) for source in artifacts.event_sources)
-        await self.event_types.register(*artifacts.event_types)
-        await self.event_sources.register(*sources)
         create = artifacts.instance_factory
+        await self.event_types.register(*artifacts.event_types, migrations=map(create, artifacts.migrations))
+        await self.event_sources.register(*sources)
         if artifacts.constraints:
             await self.constraints.register(*(create(cls) for cls in artifacts.constraints))
         if artifacts.projections:

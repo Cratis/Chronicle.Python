@@ -84,6 +84,7 @@ from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
 from .external_services import ExternalServiceBuilder
 from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
+from .migrations import MigrationBuilder, ValueMapBuilder, event_type_migration, registered_migrations
 from .observers import (
     FailedPartition,
     FailedPartitionAttempt,
@@ -199,6 +200,8 @@ __all__ = [
     "InvalidPortError",
     "MalformedConnectionStringError",
     "MissingHostError",
+    "MigrationBuilder",
+    "ValueMapBuilder",
     "NamedTag",
     "ObserverRunningState",
     "ObserverState",
@@ -224,6 +227,7 @@ __all__ = [
     "correlation",
     "event_source",
     "event_type",
+    "event_type_migration",
     "identity",
     "is_valid_rehearsal_name",
     "parse_connection_string",
@@ -231,6 +235,7 @@ __all__ = [
     "reactor",
     "read_model",
     "reducer",
+    "registered_migrations",
     "runs_in_branch",
     "tag",
     "to_time_bucket",

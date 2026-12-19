@@ -26,6 +26,7 @@ from cratis_chronicle import (
     EventContext,
     EventGenerationDelivery,
     EventStreamDefinition,
+    MigrationBuilder,
     NamedTag,
     ObserverRunningState,
     ProjectionBuilder,
@@ -34,6 +35,7 @@ from cratis_chronicle import (
     correlation,
     event_source,
     event_type,
+    event_type_migration,
     projection,
     reactor,
     read_model,
@@ -60,6 +62,28 @@ class AccountOpened:
 @dataclass
 class MoneyDeposited:
     amount: int
+
+
+@event_type(id="it-customer-registered")
+@dataclass
+class CustomerRegisteredV1:
+    full_name: str
+
+
+@event_type(id="it-customer-registered", generation=2)
+@dataclass
+class CustomerRegistered:
+    first_name: str
+    last_name: str
+
+
+@event_type_migration(CustomerRegistered, CustomerRegisteredV1)
+class CustomerRegisteredMigration:
+    def upcast(self, builder: MigrationBuilder) -> None:
+        builder.split("first_name", "full_name", " ", 0).split("last_name", "full_name", " ", 1)
+
+    def downcast(self, builder: MigrationBuilder) -> None:
+        builder.combine("full_name", " ", "first_name", "last_name")
 
 
 @dataclass
@@ -264,6 +288,27 @@ async def test_reactor_state_reports_progress_after_processing_an_event() -> Non
         assert state.running_state is ObserverRunningState.ACTIVE and state.is_subscribed
         assert state.last_handled_event_sequence_number == appended.sequence_number
         assert state.next_event_sequence_number == appended.sequence_number + 1
+
+
+async def test_appended_event_is_upcast_for_a_generation_two_reactor() -> None:
+    assert CONNECTION_STRING
+    received: asyncio.Queue[CustomerRegistered] = asyncio.Queue()
+    source_id = str(uuid.uuid4())
+
+    @reactor(id="it-registered-customers", generation_delivery=EventGenerationDelivery.PINNED)
+    class RegisteredCustomers:
+        def registered(self, event: CustomerRegistered, context: EventContext) -> None:
+            if context.event_source_id == source_id:
+                received.put_nowait(event)
+
+    artifacts = Artifacts.of(
+        [CustomerRegisteredV1, CustomerRegistered, CustomerRegisteredMigration, RegisteredCustomers]
+    )
+    async with ChronicleClient(CONNECTION_STRING, artifacts=artifacts) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        (await store.event_log.append(source_id, CustomerRegisteredV1("Ada Lovelace"))).raise_if_failed()
+
+        assert await asyncio.wait_for(received.get(), timeout=15) == CustomerRegistered("Ada", "Lovelace")
 
 
 async def test_pinned_reactor_receives_an_event_with_its_appended_generation() -> None:
