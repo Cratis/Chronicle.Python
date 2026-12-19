@@ -19,6 +19,7 @@ from .event_sources import EventSources, event_source_definition_of, validate_de
 from .event_types import EventTypes
 from .external_services import ExternalServices
 from .observers import Observers
+from .patterns import Patterns
 from .projections import Projections, projection_descriptor_of
 from .reactors import Reactors
 from .read_models import ReadModels
@@ -67,6 +68,7 @@ class EventStore:
         self.reducers = Reducers(connection, self.event_types, self.read_models, name, namespace)
         self.projections = Projections(connection, self.read_models, name, registrant)
         self.observers = Observers(connection, name, namespace)
+        self.patterns = Patterns(connection, name, namespace)
         self.constraints = Constraints(connection, name)
         self.external_services = ExternalServices(connection, name)
         self.event_log = EventLog(
