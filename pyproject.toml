@@ -83,6 +83,8 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+# .cratis/ai is the installed Cratis AI corpus; `cratis ai` owns it and overwrites local edits.
+extend-exclude = [".cratis"]
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "UP"]
