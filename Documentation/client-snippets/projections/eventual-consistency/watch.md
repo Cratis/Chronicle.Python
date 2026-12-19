@@ -32,7 +32,9 @@ class EcWatchBookService:
     def __init__(self, store: EventStore) -> None:
         self._store = store
 
-    def watch_book_changes(self) -> AbstractAsyncContextManager[AsyncIterator[ReadModelChangeset[EcWatchBookInventory]]]:
+    def watch_book_changes(
+        self,
+    ) -> AbstractAsyncContextManager[AsyncIterator[ReadModelChangeset[EcWatchBookInventory]]]:
         return self._store.read_models.watch(EcWatchBookInventory)
 
     async def create_book_and_watch(self, title: str, author: str) -> None:

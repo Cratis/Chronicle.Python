@@ -5,9 +5,7 @@ from decimal import Decimal
 from cratis_chronicle import ConcurrencyScope, EventSequence, EventSequenceNumber
 
 
-async def withdraw(
-    log: EventSequence, account_id: str, month: str, decide: Callable[[], Awaitable[Decimal]]
-) -> bool:
+async def withdraw(log: EventSequence, account_id: str, month: str, decide: Callable[[], Awaitable[Decimal]]) -> bool:
     # Capture the position before reading the facts the decision depends on.
     tail = await log.get_tail_sequence_number(
         event_source_id=account_id,

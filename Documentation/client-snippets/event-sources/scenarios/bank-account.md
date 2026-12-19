@@ -56,7 +56,9 @@ class AccountEventSource:
 
 
 async def open_account(log: EventSequence, account_id: str, owner: str) -> AppendResult:
-    return await log.append(account_id, AccountOpened(owner), event_source=AccountEventSource, event_stream="Onboarding")
+    return await log.append(
+        account_id, AccountOpened(owner), event_source=AccountEventSource, event_stream="Onboarding"
+    )
 
 
 async def verify_identity(log: EventSequence, account_id: str, method: str) -> AppendResult:

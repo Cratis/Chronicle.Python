@@ -50,7 +50,7 @@ dev = [
     "pytest-asyncio",
     "pytest",
     "pytest-cov",
-    "ruff",
+    "ruff==0.17.8",
     "twine",
     "types-grpcio",
 ]

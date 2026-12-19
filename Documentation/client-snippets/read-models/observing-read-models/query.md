@@ -17,8 +17,6 @@ def all_orders(store: EventStore) -> AbstractAsyncContextManager[AsyncIterator[l
     return store.read_models.observe(LiveOrder)
 
 
-def orders_by_status(
-    store: EventStore, status: str
-) -> AbstractAsyncContextManager[AsyncIterator[list[LiveOrder]]]:
+def orders_by_status(store: EventStore, status: str) -> AbstractAsyncContextManager[AsyncIterator[list[LiveOrder]]]:
     return store.read_models.observe(LiveOrder, filter=lambda order: order.status == status)
 ```

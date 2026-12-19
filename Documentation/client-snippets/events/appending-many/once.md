@@ -12,9 +12,7 @@ class ImportedItemAdded:
     quantity: int
 
 
-async def import_items(
-    log: EventSequence, cart_id: str, items: Sequence[ImportedItemAdded], import_id: str
-) -> bool:
+async def import_items(log: EventSequence, cart_id: str, items: Sequence[ImportedItemAdded], import_id: str) -> bool:
     # Python takes a key per event. Keep the same item order and import ID on retry.
     keyed_items = [(item, f"import:{import_id}:{index}") for index, item in enumerate(items)]
     result = await log.append_many_once(cart_id, keyed_items)
