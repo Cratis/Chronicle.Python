@@ -1,3 +1,5 @@
+First, read the shared rules at `.cratis/ai/rules/general.md` from the repository root.
+
 # Chronicle.Python — project context
 
 The experimental Python client for Cratis Chronicle, the open-source (MIT)
