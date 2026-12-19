@@ -1,3 +1,11 @@
-```text
-The Python client does not support this workflow yet.
+```python
+from cratis_chronicle import tag
+
+
+@tag("Sales")
+@tag("Inventory")
+@tag("Customer")
+@tag("Shipping")
+class TaggingByDomainExample:
+    pass
 ```
