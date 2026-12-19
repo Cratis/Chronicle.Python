@@ -1,8 +1,9 @@
 ```python
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Annotated
 
-from cratis_chronicle import ProjectionBuilder, event_type, projection
+from cratis_chronicle import event_type, model_bound, set_from
 
 
 @event_type
@@ -13,19 +14,11 @@ class ExplicitConventionUserRegistered:
     registered_at: datetime
 
 
+@model_bound
 @dataclass
 class ExplicitConventionUser:
     id: str = ""
-    name: str = ""
-    email: str = ""
-    registered_at: datetime | None = None
-
-
-@projection(ExplicitConventionUser)
-class ExplicitConventionProjection:
-    def define(self, builder: ProjectionBuilder) -> None:
-        builder.no_auto_map()
-        registration = builder.from_(ExplicitConventionUserRegistered)
-        registration.set_from_event_source_id("id")
-        registration.set("name").set("email").set("registered_at")
+    name: Annotated[str, set_from(ExplicitConventionUserRegistered, "name")] = ""
+    email: Annotated[str, set_from(ExplicitConventionUserRegistered, "email")] = ""
+    registered_at: Annotated[datetime | None, set_from(ExplicitConventionUserRegistered, "registered_at")] = None
 ```

@@ -1,7 +1,8 @@
 ```python
 from dataclasses import dataclass
+from typing import Annotated
 
-from cratis_chronicle import EVENT_LOG, ProjectionBuilder, event_type, projection
+from cratis_chronicle import event_type, model_bound, set_from
 
 
 @event_type
@@ -10,15 +11,10 @@ class MbEventSeqLocalEvent:
     data: str
 
 
+# The event log is the default event sequence.
+@model_bound
 @dataclass
 class MbEventSeqLocalSnapshot:
     id: str = ""
-    data: str = ""
-
-
-# The event log is the default; pass it explicitly to name the source.
-@projection(MbEventSeqLocalSnapshot, event_sequence=EVENT_LOG)
-class MbEventSeqLocalProjection:
-    def define(self, builder: ProjectionBuilder) -> None:
-        builder.from_(MbEventSeqLocalEvent).set_from_event_source_id("id").set("data")
+    data: Annotated[str, set_from(MbEventSeqLocalEvent, "data")] = ""
 ```

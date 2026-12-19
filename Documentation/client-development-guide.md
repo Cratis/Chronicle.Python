@@ -31,12 +31,13 @@ recreated by hand here; a wrong or missing contract is fixed in the Chronicle re
 repository:
 
 ```text
-cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@main#subdirectory=Source/Clients/Python
+cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.261.1#subdirectory=Source/Clients/Python
 ```
 
 The generated modules are not committed in Chronicle; the package's build hook (`hatch_build.py`) runs its
 `generate.py` over the committed `.proto` files while pip builds it. The install therefore needs Git and network
-access to GitHub. Pin a commit in place of `main` to stay on one kernel version.
+access to GitHub. The dependency is pinned to a released Chronicle tag, so every install builds the same contracts.
+Move the tag forward in its own change when the client needs contracts from a newer kernel release.
 
 To work against a local Chronicle checkout instead, install it over the dependency:
 

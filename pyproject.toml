@@ -38,7 +38,8 @@ classifiers = [
 dependencies = [
     # Installed straight from the Chronicle repository until the contracts are published to PyPI. The build generates the
     # gRPC stubs from the committed .proto files, so the install needs network access to GitHub and git on the PATH.
-    "cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@main#subdirectory=Source/Clients/Python",
+    # Pinned to a released Chronicle tag so every install builds the same contracts; move it forward with a kernel release.
+    "cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.261.1#subdirectory=Source/Clients/Python",
     "grpcio>=1.83.0,<2",
     "protobuf>=7.35.1,<8",
 ]
