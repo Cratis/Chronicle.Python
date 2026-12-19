@@ -292,14 +292,14 @@ async def test_reactor_state_reports_progress_after_processing_an_event() -> Non
 
 async def test_appended_event_is_upcast_for_a_generation_two_reactor() -> None:
     assert CONNECTION_STRING
-    received: asyncio.Queue[CustomerRegistered] = asyncio.Queue()
+    received: asyncio.Queue[tuple[CustomerRegistered, EventContext]] = asyncio.Queue()
     source_id = str(uuid.uuid4())
 
     @reactor(id="it-registered-customers", generation_delivery=EventGenerationDelivery.PINNED)
     class RegisteredCustomers:
         def registered(self, event: CustomerRegistered, context: EventContext) -> None:
             if context.event_source_id == source_id:
-                received.put_nowait(event)
+                received.put_nowait((event, context))
 
     artifacts = Artifacts.of(
         [CustomerRegisteredV1, CustomerRegistered, CustomerRegisteredMigration, RegisteredCustomers]
@@ -308,7 +308,11 @@ async def test_appended_event_is_upcast_for_a_generation_two_reactor() -> None:
         store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
         (await store.event_log.append(source_id, CustomerRegisteredV1("Ada Lovelace"))).raise_if_failed()
 
-        assert await asyncio.wait_for(received.get(), timeout=15) == CustomerRegistered("Ada", "Lovelace")
+        event, context = await asyncio.wait_for(received.get(), timeout=15)
+        # Pinned delivers the generation the reactor registered for, not the one the event was appended in.
+        assert event == CustomerRegistered("Ada", "Lovelace")
+        assert context.appended_generation == 1
+        assert context.event_type.generation == 2
 
 
 async def test_pinned_reactor_receives_an_event_with_its_appended_generation() -> None:
