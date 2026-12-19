@@ -216,3 +216,32 @@ async def test_registers_a_migration_created_as_a_subclass_instance(registration
 
     [request] = register.await_args.args
     assert [(m.FromGeneration, m.ToGeneration) for m in request.Types[0].Migrations] == [(1, 2)]
+
+
+@event_type_migration(CustomerRegisteredV3, CustomerRegistered)
+class CustomerRegisteredV3Migration:
+    def upcast(self, builder: MigrationBuilder) -> None:
+        pass
+
+    def downcast(self, builder: MigrationBuilder) -> None:
+        builder.default_value("first_name", "").default_value("last_name", "")
+
+
+async def test_registers_a_two_step_chain_in_generation_order(registration: tuple[EventStore, AsyncMock]) -> None:
+    store, register = registration
+
+    await store.event_types.register(
+        CustomerRegisteredV3,
+        CustomerRegisteredV1,
+        CustomerRegistered,
+        migrations=[CustomerRegisteredV3Migration(), CustomerRegisteredMigration(" ")],
+    )
+
+    (event,) = register.await_args.args[0].Types
+    assert event.Type.Generation == 3
+    assert [(item.Generation, item.Schema) for item in event.Generations] == [
+        (1, json_schema_text(CustomerRegisteredV1)),
+        (2, json_schema_text(CustomerRegistered)),
+        (3, json_schema_text(CustomerRegisteredV3)),
+    ]
+    assert [(item.FromGeneration, item.ToGeneration) for item in event.Migrations] == [(1, 2), (2, 3)]

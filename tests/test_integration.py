@@ -315,6 +315,30 @@ async def test_appended_event_is_upcast_for_a_generation_two_reactor() -> None:
         assert context.event_type.generation == 2
 
 
+async def test_appended_event_reaches_a_compatibility_reactor_in_the_latest_generation() -> None:
+    assert CONNECTION_STRING
+    received: asyncio.Queue[tuple[CustomerRegistered, EventContext]] = asyncio.Queue()
+    source_id = str(uuid.uuid4())
+
+    @reactor(id="it-registered-customers-compatibility")
+    class RegisteredCustomersCompatibility:
+        def registered(self, event: CustomerRegistered, context: EventContext) -> None:
+            if context.event_source_id == source_id:
+                received.put_nowait((event, context))
+
+    artifacts = Artifacts.of(
+        [CustomerRegisteredV1, CustomerRegistered, CustomerRegisteredMigration, RegisteredCustomersCompatibility]
+    )
+    async with ChronicleClient(CONNECTION_STRING, artifacts=artifacts) as client:
+        store = await client.get_event_store(f"python-it-{uuid.uuid4().hex[:12]}")
+        (await store.event_log.append(source_id, CustomerRegisteredV1("Ada Lovelace"))).raise_if_failed()
+
+        event, context = await asyncio.wait_for(received.get(), timeout=15)
+        # Compatibility keeps today's behaviour: the latest generation's content, migrated at append time.
+        assert event == CustomerRegistered("Ada", "Lovelace")
+        assert context.event_type.generation == 2
+
+
 async def test_pinned_reactor_receives_an_event_with_its_appended_generation() -> None:
     assert CONNECTION_STRING
     received: asyncio.Queue[tuple[MoneyDeposited, EventContext]] = asyncio.Queue()
