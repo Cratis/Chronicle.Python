@@ -36,6 +36,8 @@ class MigrationBuilder:
 
     def split(self, target: str, source: str, separator: str, part: int) -> MigrationBuilder:
         """Take the zero-based ``part`` of ``source`` split on ``separator``."""
+        if isinstance(part, bool) or not isinstance(part, int) or part < 0:
+            raise InvalidArtifactError(f"The split part for '{target}' must be a non-negative int, not {part!r}")
         self._properties[_property_path(target)] = {
             "$split": {"source": _property_path(source), "separator": separator, "part": part}
         }
@@ -135,7 +137,7 @@ def registered_migrations() -> list[type]:
 
 
 def _migration_of(instance: object) -> _Migration:
-    migration = _REGISTERED.get(type(instance))
+    migration = next((_REGISTERED[cls] for cls in type(instance).__mro__ if cls in _REGISTERED), None)
     if migration is None:
         raise InvalidArtifactError(f"{type(instance).__qualname__} is not a decorated event type migration")
     return migration

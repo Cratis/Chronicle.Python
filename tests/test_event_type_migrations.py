@@ -59,7 +59,7 @@ class Preferences:
 
 @event_type_migration(CustomerRegistered, CustomerRegisteredV1)
 class CustomerRegisteredMigration:
-    def __init__(self, separator: str) -> None:
+    def __init__(self, separator: str = " ") -> None:
         self.separator = separator
 
     def map_values(self, builder: ValueMapBuilder) -> None:
@@ -198,3 +198,21 @@ async def test_refuses_a_migration_without_a_registered_event_class(registration
         await store.event_types.register(CustomerVerified, migrations=[CustomerRegisteredMigration(" ")])
 
     register.assert_not_awaited()
+
+
+@pytest.mark.parametrize("part", [-1, True, "1"])
+def test_refuses_a_split_part_that_is_not_a_non_negative_int(part: object) -> None:
+    with pytest.raises(InvalidArtifactError):
+        MigrationBuilder().split("first_name", "full_name", " ", part)  # type: ignore[arg-type]
+
+
+async def test_registers_a_migration_created_as_a_subclass_instance(registration: tuple[EventStore, AsyncMock]) -> None:
+    store, register = registration
+
+    class CreatedByAContainer(CustomerRegisteredMigration):
+        pass
+
+    await store.event_types.register(CustomerRegistered, migrations=[CreatedByAContainer(" ")])
+
+    [request] = register.await_args.args
+    assert [(m.FromGeneration, m.ToGeneration) for m in request.Types[0].Migrations] == [(1, 2)]
