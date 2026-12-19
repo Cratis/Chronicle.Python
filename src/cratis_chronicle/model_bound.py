@@ -270,12 +270,17 @@ def _from(definition: _Definition, marker: _Marker) -> FromBuilder:
 
 
 def _fields_into(
-    definition: _Definition, cls: type, froms: dict[Any, FromBuilder], children_events: set[type] | None
+    definition: _Definition,
+    cls: type,
+    froms: dict[Any, FromBuilder],
+    children_events: set[type] | None,
+    child_identity: str | None = None,
 ) -> None:
     """Translate the field markers of ``cls`` into ``definition``.
 
     ``children_events`` holds the events a parent declared for a child class; a child field marker for another event
     has no key to find the child by, so it is refused.
+    ``child_identity`` is the identity of the children definition being filled; a join without ``on`` uses it.
     """
     joins: dict[type, JoinBuilder] = {}
     mapped: set[tuple[str, type]] = set()
@@ -291,7 +296,7 @@ def _fields_into(
                     f"'{cls.__qualname__}.{name}': @removed_with on a field needs children_from on the same field"
                 )
             elif marker.kind == "join":
-                _join(joins, definition, cls, name, marker)
+                _join(joins, definition, cls, name, marker, child_identity)
             else:
                 event = _event(marker)
                 if (name, event) in mapped:
@@ -354,10 +359,24 @@ def _map(builder: FromBuilder, name: str, marker: _Marker) -> None:
         raise InvalidArtifactError(f"Unknown model-bound marker '{kind}'")
 
 
-def _join(joins: dict[type, JoinBuilder], definition: _Definition, cls: type, name: str, marker: _Marker) -> None:
+def _join(
+    joins: dict[type, JoinBuilder],
+    definition: _Definition,
+    cls: type,
+    name: str,
+    marker: _Marker,
+    child_identity: str | None,
+) -> None:
     event = _event(marker)
     _check(event, marker.property, "property")
-    on = marker.on or name
+    on = marker.on
+    if not on:
+        if child_identity == EVENT_SOURCE_ID:
+            raise InvalidArtifactError(
+                f"'{cls.__qualname__}.{name}' joins '{event.__qualname__}' without on=, but the child is identified "
+                "by the event source id; pass an explicit on= naming the child property to join on"
+            )
+        on = child_identity or name
     builder = joins.get(event)
     if builder is None:
         builder = joins[event] = definition.join(event, on=on)
@@ -386,7 +405,7 @@ def _children_into(definition: _Definition, cls: type, name: str, markers: list[
     for marker in removals:
         _check(marker.event, marker.key, "key")
         builder.removed_with(_event(marker), key=marker.key, parent_key=marker.parent_key or EVENT_SOURCE_ID)
-    _fields_into(builder, child_class, froms, children_events=set(froms))
+    _fields_into(builder, child_class, froms, children_events=set(froms), child_identity=builder.identified_by)
 
 
 def _child_class(cls: type, name: str) -> type:

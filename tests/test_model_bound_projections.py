@@ -255,3 +255,82 @@ def test_a_model_bound_class_without_events_is_refused() -> None:
 def test_a_plain_class_is_not_a_projection() -> None:
     with pytest.raises(InvalidArtifactError, match="is not a projection"):
         build_definition(Review)
+
+
+@event_type
+@dataclass
+class ProductRenamed:
+    name: str = ""
+
+
+@dataclass
+class OrderLine:
+    product_id: str = ""
+    product_name: Annotated[str, join(ProductRenamed, property="name")] = ""
+
+
+@dataclass
+class OrderLineJoiningExplicitly:
+    product_id: str = ""
+    catalog_id: str = ""
+    product_name: Annotated[str, join(ProductRenamed, on="catalog_id", property="name")] = ""
+
+
+@dataclass
+class OrderLineIdentifiedByEventSource:
+    product_name: Annotated[str, join(ProductRenamed, property="name")] = ""
+
+
+@dataclass
+class OrderWithLines:
+    lines: Annotated[list[OrderLine], children_from(ReviewWritten, identified_by="product_id")] = field(
+        default_factory=list
+    )
+
+
+@dataclass
+class OrderWithExplicitJoinLines:
+    lines: Annotated[list[OrderLineJoiningExplicitly], children_from(ReviewWritten, identified_by="product_id")] = (
+        field(default_factory=list)
+    )
+
+
+@dataclass
+class OrderWithEventSourceIdentifiedLines:
+    lines: Annotated[
+        list[OrderLineIdentifiedByEventSource], children_from(ReviewWritten, identified_by="$eventSourceId")
+    ] = field(default_factory=list)
+
+
+@dataclass
+class OrderWithProductName:
+    product_name: Annotated[str, join(ProductRenamed, property="name")] = ""
+
+
+def _joins_of(read_model_class: type, *path: str) -> list[tuple[str, str]]:
+    decorated: Any = model_bound(read_model_class)
+    scope = build_definition(decorated)
+    for name in path:
+        scope = scope.Children[name]
+    return [(entry.Value.On, entry.Value.Key) for entry in scope.Join]
+
+
+@pytest.mark.parametrize(
+    ("read_model_class", "path", "expected_on"),
+    [
+        (OrderWithLines, ("lines",), "productId"),
+        (OrderWithExplicitJoinLines, ("lines",), "catalogId"),
+        (OrderWithProductName, (), "productName"),
+    ],
+)
+def test_a_join_goes_through_the_event_source_id_and_defaults_to_the_child_identity_inside_children(
+    read_model_class: type, path: tuple[str, ...], expected_on: str
+) -> None:
+    assert _joins_of(read_model_class, *path) == [(expected_on, "$eventSourceId")]
+
+
+def test_a_child_join_without_on_is_refused_when_the_child_is_identified_by_the_event_source_id() -> None:
+    decorated: Any = model_bound(OrderWithEventSourceIdentifiedLines)
+
+    with pytest.raises(InvalidArtifactError, match="identified by the event source id"):
+        build_definition(decorated)
