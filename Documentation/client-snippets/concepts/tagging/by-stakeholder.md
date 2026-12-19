@@ -1,3 +1,12 @@
-```text
-The Python client does not support this workflow yet.
+```python
+from cratis_chronicle import tag
+
+
+@tag("Customer")
+@tag("Operations")
+@tag("Finance")
+@tag("Support")
+@tag("Executive")
+class TaggingByStakeholderExample:
+    pass
 ```
