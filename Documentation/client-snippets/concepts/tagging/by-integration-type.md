@@ -1,3 +1,11 @@
-```text
-The Python client does not support this workflow yet.
+```python
+from cratis_chronicle import tag
+
+
+@tag("Notifications")
+@tag("ExternalAPI")
+@tag("MessageQueue")
+@tag("FileSystem")
+class TaggingByIntegrationTypeExample:
+    pass
 ```
