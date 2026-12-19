@@ -449,6 +449,27 @@ completion signal. `fast_forward(observer_id)` skips pending events and discards
 rather than retrying them. An `ACCEPTED` retry or fast-forward outcome means the kernel queued the operation,
 not that it finished.
 
+## Behavior patterns
+
+Use `store.patterns.patterns_at(scope)` to discover which actions a scope, usually a user, typically takes at the
+current moment. Use `get_patterns(scope, facets)` when you already know the action and want to match established
+patterns: it only returns patterns whose facets are all in the query, including the command type if the pattern
+names one. Both return `BehaviorPattern` values or an empty list when nothing matches above the server threshold.
+
+```python
+from cratis_chronicle import FacetName, FacetSet
+
+patterns = await store.patterns.patterns_at("clerk-42")
+invoice_patterns = await store.patterns.patterns_at(
+    "clerk-42", also_constraining=FacetSet().with_(FacetName.AGGREGATE_TYPE, "Invoice")
+)
+```
+
+To ask about another time, pass `moment` as a `datetime`. It defaults to now in the application's local timezone.
+An explicit moment uses its own offset without converting to UTC; a naive value is treated as UTC. The derived
+`Day` and `TimeBucket` replace any supplied values for those facets. Use `to_time_bucket(moment)` from
+`cratis_chronicle` when you need the same time bucket in application code.
+
 ## Constraints
 
 ```python
