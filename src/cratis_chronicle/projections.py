@@ -168,6 +168,7 @@ class _Definition:
         self._removed_with: list[_Removal] = []
         self._children: dict[str, ChildrenBuilder] = {}
         self._auto_map = True
+        self._not_auto_mapped: list[str] = []
 
     def from_(self, event_class: type, *, key: str | None = None, parent_key: str | None = None) -> FromBuilder:
         """Map an event type onto the read model.
@@ -232,6 +233,7 @@ class ChildrenBuilder(_Definition):
             Children={name: child._contract() for name, child in self._children.items()},
             RemovedWith=self._removed_with_contracts(),
             AutoMap=self._auto_map_contract(),
+            NoAutoMapProperties=self._not_auto_mapped,
         )
 
 
@@ -257,6 +259,14 @@ class ProjectionDescriptor:
     event_sequence_id: str = EVENT_LOG
     active: bool = True
     tags: tuple[str, ...] = field(default_factory=tuple)
+    # Set for a model-bound read model: describes the projection from the annotations on the class itself, so the
+    # class is registered as it is instead of being instantiated for its ``define`` method.
+    define: Callable[[ProjectionBuilder], None] | None = None
+
+    @property
+    def identifier(self) -> str:
+        """The projection id; a model-bound projection without an explicit id is named after its read model."""
+        return self.id or read_model_descriptor_of(self.read_model).id
 
 
 def projection(
@@ -299,22 +309,30 @@ def _initial_state(read_model: type) -> str:
         return "{}"
 
 
+def _class_of(artifact: object) -> type:
+    """A projection instance's class, or a model-bound read model class, which is registered as it is."""
+    return artifact if isinstance(artifact, type) else type(artifact)
+
+
 def build_definition(instance: object) -> projections_pb2.ProjectionDefinition:
-    """Build the wire definition of a projection instance."""
-    cls = type(instance)
+    """Build the wire definition of a projection instance or a model-bound read model class."""
+    cls = _class_of(instance)
     descriptor = projection_descriptor_of(cls)
-    if descriptor is None:
+    if descriptor is None or (isinstance(instance, type) and descriptor.define is None):
         raise InvalidArtifactError(f"'{cls.__qualname__}' is not a projection. Decorate it with @projection(ReadModel)")
     read_model = read_model_descriptor_of(descriptor.read_model)
     if read_model.passive:
         raise InvalidArtifactError(f"Passive read model '{read_model.id}' requires a reducer, not a projection")
     builder = ProjectionBuilder(descriptor.read_model)
-    instance.define(builder)  # type: ignore[attr-defined]
+    if descriptor.define is not None:
+        descriptor.define(builder)
+    else:
+        instance.define(builder)  # type: ignore[attr-defined]
     if not builder._from and not builder._join and not builder._children:
-        raise InvalidArtifactError(f"The projection '{descriptor.id}' maps no events")
+        raise InvalidArtifactError(f"The projection '{descriptor.identifier}' maps no events")
     return projections_pb2.ProjectionDefinition(
         EventSequenceId=descriptor.event_sequence_id,
-        Identifier=descriptor.id,
+        Identifier=descriptor.identifier,
         ReadModel=read_model.id,
         IsActive=descriptor.active,
         IsRewindable=builder._rewindable,
@@ -326,6 +344,7 @@ def build_definition(instance: object) -> projections_pb2.ProjectionDefinition:
         Children={name: child._contract() for name, child in builder._children.items()},
         RemovedWith=builder._removed_with_contracts(),
         AutoMap=builder._auto_map_contract(),
+        NoAutoMapProperties=builder._not_auto_mapped,
         Tags=_tags_of(cls),
     )
 
@@ -351,10 +370,12 @@ class Projections:
             return
         definitions = [build_definition(instance) for instance in instances]
         for instance in instances:
-            descriptor = projection_descriptor_of(type(instance))
+            descriptor = projection_descriptor_of(_class_of(instance))
             assert descriptor is not None
             await self._read_models.register(
-                descriptor.read_model, observer_type=ReadModelObserverType.PROJECTION, observer_id=descriptor.id
+                descriptor.read_model,
+                observer_type=ReadModelObserverType.PROJECTION,
+                observer_id=descriptor.identifier,
             )
         stub = self._connection.stub(projections_pb2_grpc.ProjectionsStub)
         await stub.Register(

@@ -27,7 +27,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Reducers | Yes, active and passive | Active reducers and [passive reducer reads by key](getting-started.md#passive-read-models) covered |
 | Pinned generation delivery and appended generation | Yes | Reactors and reducers can opt in to pinned delivery; their event contexts report the original generation when known |
 | Declarative projections (`IProjectionFor<T>`) | Yes | Covered: from, join, children, removed-with, auto-map, counters, context values |
-| Model-bound projections (attributes on read models) | Yes | Not yet |
+| Model-bound projections (attributes on read models) | Yes | [Covered](getting-started.md#model-bound-projections): from-event, set-from (event, context, event source id, value), add, subtract, increment, decrement, count, join, children, removed-with, no-auto-map, not-projected, not-rewindable, event sequence. Not yet: set-once, constant keys, nested objects, clear-with, from-every/from-all, removed-with-join, variants, composite keys, children ordering |
 | Read model instance retrieval | Yes | Covered: by key, all instances, and paged materialized instances |
 | Read model snapshots | Yes | Projection snapshots by key, grouped by correlation ID; bounded collection replay by event count |
 | Read model change watching, occurrences | Yes | [Observe materialized collections](getting-started.md#observe-a-read-model-collection) (optionally by named occurrence) or [watch individual changesets](getting-started.md#watch-individual-read-model-changes); occurrence management not covered |

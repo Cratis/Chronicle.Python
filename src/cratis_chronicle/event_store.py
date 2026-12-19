@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from cratis_chronicle_contracts import eventstores_pb2, eventstores_pb2_grpc, namespaces_pb2, namespaces_pb2_grpc
 
 from ._wire import ensure_command_succeeded
-from .artifacts import Artifacts
+from .artifacts import Artifacts, InstanceFactory
 from .branches import NAMESPACE_SEPARATOR, Branches, is_branch_namespace, reactor_runs_in_branch
 from .connection import ChronicleConnection
 from .constraints import Constraints
@@ -20,7 +20,7 @@ from .event_types import EventTypes
 from .external_services import ExternalServices
 from .observers import Observers
 from .patterns import Patterns
-from .projections import Projections
+from .projections import Projections, projection_descriptor_of
 from .reactors import Reactors
 from .read_models import ReadModels
 from .reducers import Reducers
@@ -31,6 +31,12 @@ if TYPE_CHECKING:
 __all__ = ["DEFAULT_NAMESPACE", "EventStore"]
 
 DEFAULT_NAMESPACE = "Default"
+
+
+def _projection_artifact(cls: type, create: InstanceFactory) -> object:
+    # A model-bound read model describes its projection on the class itself; there is no instance to create.
+    descriptor = projection_descriptor_of(cls)
+    return cls if descriptor is not None and descriptor.define is not None else create(cls)
 
 
 class EventStore:
@@ -109,7 +115,7 @@ class EventStore:
         if artifacts.constraints:
             await self.constraints.register(*(create(cls) for cls in artifacts.constraints))
         if artifacts.projections:
-            await self.projections.register(*(create(cls) for cls in artifacts.projections))
+            await self.projections.register(*(_projection_artifact(cls, create) for cls in artifacts.projections))
         for cls in artifacts.reducers:
             await self.reducers.register(create(cls))
         for cls in artifacts.reactors:
