@@ -45,8 +45,8 @@ class EventTypes:
     async def register(self, *classes: type, migrations: Iterable[object] = ()) -> None:
         """Register event classes with their schemas and the supplied decorated migration instances.
 
-        Each migration needs at least one class for its event id in this registration. Missing endpoint
-        generations get empty schema placeholders; the head remains the latest registered class.
+        Both generations a migration connects must be registered in this registration for its event type,
+        otherwise the registration is refused.
         """
         by_id: dict[str, list[tuple[EventType, type]]] = {}
         for cls in classes:
@@ -83,16 +83,22 @@ class EventTypes:
 
 
 def _group_migrations(
-    instances: Iterable[object], event_ids: Iterable[str]
+    instances: Iterable[object], registered: dict[str, list[tuple[EventType, type]]]
 ) -> dict[str, list[tuple[_Migration, object]]]:
-    ids = set(event_ids)
     by_id: dict[str, list[tuple[_Migration, object]]] = {}
     seen: set[tuple[str, int, int]] = set()
     for instance in instances:
         migration = _migration_of(instance)
         previous, current = migration.previous, migration.current
-        if current.id not in ids:
+        if current.id not in registered:
             raise InvalidArtifactError(f"Migration for {current.id} has no event class in this registration")
+        known = {descriptor.generation for descriptor, _ in registered[current.id]}
+        missing = sorted({previous.generation, current.generation} - known)
+        if missing:
+            raise InvalidArtifactError(
+                f"Migration for {current.id} refers to generation(s) {', '.join(map(str, missing))} "
+                "that are not registered for that event type"
+            )
         key = (current.id, previous.generation, current.generation)
         if key in seen:
             raise InvalidArtifactError(
@@ -106,14 +112,9 @@ def _group_migrations(
 def _add_migrations(
     registration: eventtypes_pb2.EventTypeRegistration, migrations: Iterable[tuple[_Migration, object]]
 ) -> None:
-    generations = {definition.Generation for definition in registration.Generations}
     for migration, instance in sorted(migrations, key=lambda entry: entry[0].current.generation):
         previous, current = migration.previous.generation, migration.current.generation
         upcast, downcast = _migration_json(instance)
         registration.Migrations.add(
             FromGeneration=previous, ToGeneration=current, UpcastJmesPath=upcast, DowncastJmesPath=downcast
         )
-        for generation in (previous, current):
-            if generation not in generations:
-                registration.Generations.add(Generation=generation, Schema="{}")
-                generations.add(generation)
