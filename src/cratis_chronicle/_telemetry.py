@@ -7,6 +7,7 @@ from asyncio import CancelledError
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from os import getenv
 from time import perf_counter
 from uuid import UUID
 
@@ -19,6 +20,8 @@ from .events import EventContext, EventObservationState
 from .telemetry import WellKnownTelemetryNames as names
 
 Attributes = dict[str, AttributeValue]
+
+_METRIC_ROUTING_LABELS_OPTION = "CRATIS_CHRONICLE_INCLUDE_METRIC_ROUTING_LABELS"
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +36,7 @@ class Instrumentation:
     def __init__(
         self, tracer_provider: trace.TracerProvider | None = None, meter_provider: metrics.MeterProvider | None = None
     ) -> None:
+        self._include_metric_routing_labels = getenv(_METRIC_ROUTING_LABELS_OPTION, "").lower() == "true"
         self.tracer = trace.get_tracer(names.SCOPE, CLIENT_VERSION, tracer_provider=tracer_provider)
         meter = metrics.get_meter(names.SCOPE, CLIENT_VERSION, meter_provider=meter_provider)
         self.events_appended = meter.create_counter(
@@ -74,6 +78,11 @@ class Instrumentation:
             names.QUERY_OUTCOME,
             meter.create_histogram(names.READ_MODEL_QUERY_DURATION, "s", "Duration of read model queries."),
         )
+
+    def metric_dimensions(self, dimensions: Attributes) -> Attributes:
+        if self._include_metric_routing_labels:
+            return dimensions
+        return {key: value for key, value in dimensions.items() if key not in (names.EVENT_STORE, names.NAMESPACE)}
 
 
 instruments = Instrumentation()
@@ -171,7 +180,7 @@ def observer_handling(
     with operation(
         instruments.reactor if observer_type == "reactor" else instruments.reducer,
         attributes,
-        dimensions,
+        instruments.metric_dimensions(dimensions),
         correlation_id=str(event.correlation_id) if event.correlation_id is not None else None,
     ):
         yield
@@ -181,10 +190,12 @@ def observer_handling(
 def read_model_query(
     event_store: str, namespace: str, model_id: str, query: str, event_sequence_id: str | None = None
 ) -> Iterator[None]:
-    dimensions = {
+    attributes = {
         **routing_attributes(event_store, namespace, event_sequence_id),
         names.READ_MODEL_ID: model_id,
         names.READ_MODEL_OPERATION: query,
     }
-    with operation(instruments.query, dimensions, dimensions, telemetry_correlation_id()):
+    with operation(
+        instruments.query, attributes, instruments.metric_dimensions(attributes), telemetry_correlation_id()
+    ):
         yield

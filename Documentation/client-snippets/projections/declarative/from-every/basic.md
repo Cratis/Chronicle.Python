@@ -7,14 +7,14 @@ from cratis_chronicle import ProjectionBuilder, event_type, projection
 
 @event_type
 @dataclass
-class UserCreatedDeclarativeEvery:
+class PortalUserRegistered:
     name: str
     email: str
 
 
 @event_type
 @dataclass
-class UserEmailChangedDeclarativeEvery:
+class PortalUserEmailChanged:
     email: str
 
 
@@ -29,6 +29,6 @@ class UserProfileDeclarativeEvery:
 class UserProfileDeclarativeEveryProjection:
     def define(self, builder: ProjectionBuilder) -> None:
         # Python declares the timestamp mapping explicitly on each handled event type.
-        builder.from_(UserCreatedDeclarativeEvery).set("last_updated", from_context="occurred")
-        builder.from_(UserEmailChangedDeclarativeEvery).set("last_updated", from_context="occurred")
+        builder.from_(PortalUserRegistered).set("last_updated", from_context="occurred")
+        builder.from_(PortalUserEmailChanged).set("last_updated", from_context="occurred")
 ```

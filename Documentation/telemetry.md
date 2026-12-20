@@ -53,8 +53,12 @@ spans cover the by-key, all-instance, materialized page, and snapshot reads, not
 
 Every instrumented operation records an `outcome` event. Rejected appends and exceptions set Error status;
 exception events contain the type only, not the message or stack trace. Payloads, event source IDs, user identity
-and read-model keys are not recorded. Metric dimensions contain no correlation IDs or partition keys. Configure
-a 1,000-series limit where supported by your metrics SDK; series over that limit carry `otel.metric.overflow=true`.
+and read-model keys are not recorded. Metric dimensions contain no correlation IDs or partition keys.
+
+Metrics omit event store and namespace labels by default to limit cardinality. Spans still include both
+attributes. If your store and namespace names are bounded, set `CRATIS_CHRONICLE_INCLUDE_METRIC_ROUTING_LABELS=true`
+before starting your application to include both labels in metrics. Configure a 1,000-series limit where supported
+by your metrics SDK; series over that limit carry `otel.metric.overflow=true`.
 
 The public `cratis_chronicle.WellKnownTelemetryNames` constants define the names below. To update this reference
 after editing the constants, run `python scripts/update_telemetry_reference.py` from the repository root.
