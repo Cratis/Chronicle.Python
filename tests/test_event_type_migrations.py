@@ -137,23 +137,18 @@ async def test_sends_compact_migration_documents_including_shared_maps_and_overr
 
 
 @pytest.mark.parametrize(
-    ("event_class", "real_generation", "missing_generation"),
-    [(CustomerRegistered, 2, 1), (CustomerRegisteredV1, 1, 2)],
+    ("event_class", "missing_generation"),
+    [(CustomerRegistered, 1), (CustomerRegisteredV1, 2)],
 )
-async def test_appends_a_placeholder_after_real_schemas_for_a_missing_endpoint(
-    registration: tuple[EventStore, AsyncMock], event_class: type, real_generation: int, missing_generation: int
+async def test_refuses_a_migration_to_an_unregistered_generation(
+    registration: tuple[EventStore, AsyncMock], event_class: type, missing_generation: int
 ) -> None:
     store, register = registration
 
-    await store.event_types.register(event_class, migrations=[CustomerRegisteredMigration(" ")])
+    with pytest.raises(InvalidArtifactError, match=rf"customer-registered.*{missing_generation}"):
+        await store.event_types.register(event_class, migrations=[CustomerRegisteredMigration(" ")])
 
-    (event,) = register.await_args.args[0].Types
-    assert event.Type.Generation == real_generation
-    assert [(item.Generation, item.Schema) for item in event.Generations] == [
-        (real_generation, json_schema_text(event_class)),
-        (missing_generation, "{}"),
-    ]
-    assert [(item.FromGeneration, item.ToGeneration) for item in event.Migrations] == [(1, 2)]
+    register.assert_not_awaited()
 
 
 @event_type(generation=2)
@@ -212,7 +207,7 @@ async def test_registers_a_migration_created_as_a_subclass_instance(registration
     class CreatedByAContainer(CustomerRegisteredMigration):
         pass
 
-    await store.event_types.register(CustomerRegistered, migrations=[CreatedByAContainer(" ")])
+    await store.event_types.register(CustomerRegisteredV1, CustomerRegistered, migrations=[CreatedByAContainer(" ")])
 
     [request] = register.await_args.args
     assert [(m.FromGeneration, m.ToGeneration) for m in request.Types[0].Migrations] == [(1, 2)]
