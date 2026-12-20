@@ -25,9 +25,7 @@ async def send_shipment(store: EventStore, shipping_cost: Decimal) -> None:
 
 @reducer(ShippingTotals)
 class ShippingTotalsReducer:
-    def sent(
-        self, event: ShipmentSent, current: ShippingTotals | None, context: EventContext
-    ) -> ShippingTotals | None:
+    def sent(self, event: ShipmentSent, current: ShippingTotals | None, context: EventContext) -> ShippingTotals | None:
         # Python receives nonmatching events too; leave the state unchanged for those events.
         if context.event_stream_type != "shipping":
             return current

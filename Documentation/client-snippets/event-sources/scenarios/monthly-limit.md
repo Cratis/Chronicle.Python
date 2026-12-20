@@ -29,7 +29,9 @@ async def withdraw(store: EventStore, account_id: str, month: str, amount: Decim
             event_stream_id=month,
             event_types=(MoneyWithdrawn,),
         )
-        total = sum((entry.content.amount for entry in withdrawals if entry.context.sequence_number <= tail), Decimal(0))
+        total = sum(
+            (entry.content.amount for entry in withdrawals if entry.context.sequence_number <= tail), Decimal(0)
+        )
     if total + amount > Decimal(5000):
         return False
 

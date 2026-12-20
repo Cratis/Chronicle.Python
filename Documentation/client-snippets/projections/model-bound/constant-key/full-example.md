@@ -41,8 +41,6 @@ class MbConstantKeyStoreMetricsProjection:
         builder.from_(MbConstantKeyProductPurchased, key=store_key).count("total_purchases").increment(
             "net_transactions"
         )
-        builder.from_(MbConstantKeyProductReturned, key=store_key).count("total_returns").decrement(
-            "net_transactions"
-        )
+        builder.from_(MbConstantKeyProductReturned, key=store_key).count("total_returns").decrement("net_transactions")
         builder.from_(MbConstantKeyPageViewed, key=store_key).count("total_page_views")
 ```

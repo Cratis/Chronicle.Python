@@ -35,9 +35,7 @@ class SliceProjectionWithMultipleNested:
         builder.from_(SliceCreatedForNestedEvents).set("name")
 
         # Python uses distinct property paths to update and clear each optional object.
-        builder.from_(CommandSetForNestedEvents).set("command.name", from_="name").set(
-            "command.schema", from_="schema"
-        )
+        builder.from_(CommandSetForNestedEvents).set("command.name", from_="name").set("command.schema", from_="schema")
         builder.from_(CommandClearedForNestedEvents).set_value("command", None)
         builder.from_(ValidationConfiguredWithMultipleNested).set("validation.rule_name", from_="rule_name")
         builder.from_(ValidationRemovedWithMultipleNested).set_value("validation", None)
