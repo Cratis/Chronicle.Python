@@ -31,6 +31,10 @@ _CAUSATION: ContextVar[tuple[Causation, ...]] = ContextVar("chronicle_causation"
 _IDENTITY: ContextVar[Identity | None] = ContextVar("chronicle_identity", default=None)
 
 
+def _scoped_correlation_id() -> uuid.UUID | None:
+    return _CORRELATION_ID.get()
+
+
 def current_correlation_id() -> uuid.UUID:
     """The correlation id of the current context; a new one is created when none is set."""
     value = _CORRELATION_ID.get()

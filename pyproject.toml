@@ -41,6 +41,7 @@ dependencies = [
     # Pinned to a released Chronicle tag so every install builds the same contracts; move it forward with a kernel release.
     "cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.261.1#subdirectory=Source/Clients/Python",
     "grpcio>=1.83.0,<2",
+    "opentelemetry-api>=1.28,<2",
     "protobuf>=7.35.1,<8",
 ]
 
@@ -48,6 +49,7 @@ dependencies = [
 dev = [
     "build",
     "mypy",
+    "opentelemetry-sdk>=1.28,<2",
     "pytest-asyncio",
     "pytest",
     "pytest-cov",
