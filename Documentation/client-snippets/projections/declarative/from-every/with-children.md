@@ -7,13 +7,13 @@ from cratis_chronicle import ProjectionBuilder, event_type, projection
 
 @event_type
 @dataclass
-class OrderCreatedDeclarativeEveryChildren:
+class PurchaseOrderCreated:
     order_number: str
 
 
 @event_type
 @dataclass
-class ItemAddedDeclarativeEveryChildren:
+class LineItemAddedToOrder:
     order_id: str
     product_id: str
     product_name: str
@@ -22,7 +22,7 @@ class ItemAddedDeclarativeEveryChildren:
 
 @event_type
 @dataclass
-class ItemQuantityChangedDeclarativeEveryChildren:
+class OrderItemQuantityChanged:
     order_id: str
     product_id: str
     quantity: int
@@ -45,15 +45,13 @@ class OrderDeclarativeEveryChildren:
 @projection(OrderDeclarativeEveryChildren)
 class OrderDeclarativeEveryChildrenProjection:
     def define(self, builder: ProjectionBuilder) -> None:
-        builder.from_(OrderCreatedDeclarativeEveryChildren).set("last_modified", from_context="occurred")
+        builder.from_(PurchaseOrderCreated).set("last_modified", from_context="occurred")
 
         # Python explicitly maps each item event to its parent as well as to the item.
-        builder.from_(ItemAddedDeclarativeEveryChildren, key="order_id").set("last_modified", from_context="occurred")
-        builder.from_(ItemQuantityChangedDeclarativeEveryChildren, key="order_id").set(
-            "last_modified", from_context="occurred"
-        )
+        builder.from_(LineItemAddedToOrder, key="order_id").set("last_modified", from_context="occurred")
+        builder.from_(OrderItemQuantityChanged, key="order_id").set("last_modified", from_context="occurred")
 
         items = builder.children("items", identified_by="product_id")
-        items.from_(ItemAddedDeclarativeEveryChildren, key="product_id", parent_key="order_id")
-        items.from_(ItemQuantityChangedDeclarativeEveryChildren, key="product_id", parent_key="order_id")
+        items.from_(LineItemAddedToOrder, key="product_id", parent_key="order_id")
+        items.from_(OrderItemQuantityChanged, key="product_id", parent_key="order_id")
 ```

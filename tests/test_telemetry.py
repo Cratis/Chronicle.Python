@@ -36,6 +36,8 @@ _CORRELATION_ID = UUID(int=42)
 _SOURCE_ID = "private-source"
 _PAYLOAD = "private-payload"
 _FAILURE = "private-user-exception-message"
+_ROUTING_LABELS = {"cratis.event_store.name": "warehouse", "cratis.event_store.namespace": "testing"}
+_ROUTING_LABELS_OPTION = "CRATIS_CHRONICLE_INCLUDE_METRIC_ROUTING_LABELS"
 
 
 @event_type(id="item-added", generation=2)
@@ -54,6 +56,7 @@ class ItemCount:
 class Signals:
     spans: InMemorySpanExporter
     reader: InMemoryMetricReader
+    routing_labels: dict[str, str]
 
     def metrics(self) -> dict[str, Metric]:
         data = self.reader.get_metrics_data()
@@ -67,7 +70,13 @@ class Signals:
 
 
 @pytest.fixture
-def signals(monkeypatch: pytest.MonkeyPatch) -> Iterator[Signals]:
+def signals(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[Signals]:
+    if getattr(request, "param", False):
+        monkeypatch.setenv(_ROUTING_LABELS_OPTION, "true")
+        routing_labels = _ROUTING_LABELS
+    else:
+        monkeypatch.delenv(_ROUTING_LABELS_OPTION, raising=False)
+        routing_labels = {}
     spans = InMemorySpanExporter()
     tracer_provider = TracerProvider()
     tracer_provider.add_span_processor(SimpleSpanProcessor(spans))
@@ -75,7 +84,7 @@ def signals(monkeypatch: pytest.MonkeyPatch) -> Iterator[Signals]:
     meter_provider = MeterProvider(metric_readers=(reader,))
     monkeypatch.setattr("cratis_chronicle._telemetry.instruments", Instrumentation(tracer_provider, meter_provider))
     try:
-        yield Signals(spans, reader)
+        yield Signals(spans, reader, routing_labels)
     finally:
         meter_provider.shutdown()
         tracer_provider.shutdown()
@@ -93,6 +102,7 @@ def event_log(connection: Mock) -> EventSequence:
     return EventSequence(connection, EventTypes(connection, "warehouse"), "warehouse", "testing", "inbound")
 
 
+@pytest.mark.parametrize("signals", [False, True], ids=["default-labels", "routing-labels"], indirect=True)
 @pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
 async def test_append_emits_trace_and_metrics(
     connection: Mock, event_log: EventSequence, signals: Signals, batch: bool
@@ -124,12 +134,9 @@ async def test_append_emits_trace_and_metrics(
     assert span.instrumentation_scope is not None
     assert (span.instrumentation_scope.name, span.instrumentation_scope.version) == (_SCOPE, __version__)
     assert span.attributes is not None
-    dimensions = {
-        "cratis.event_store.name": "warehouse",
-        "cratis.event_store.namespace": "testing",
-        "cratis.event_sequence.id": "inbound",
-    }
+    dimensions = {"cratis.event_sequence.id": "inbound"}
     expected = {
+        **_ROUTING_LABELS,
         **dimensions,
         "cratis.correlation_id": str(_CORRELATION_ID),
         "cratis.event.count": 2 if batch else 1,
@@ -151,13 +158,16 @@ async def test_append_emits_trace_and_metrics(
     (events,) = appended.data.data_points
     assert appended.unit == "{event}"
     assert events.value == (2 if batch else 1)
-    assert events.attributes == dimensions
+    metric_labels = {**signals.routing_labels, **dimensions}
+    assert events.attributes == metric_labels
     duration = instruments[f"cratis.chronicle.event_sequence.{operation}_duration"]
     (sample,) = duration.data.data_points
     assert duration.unit == "s" and sample.count == 1
+    assert sample.attributes == {**metric_labels, "cratis.chronicle.event_sequence.outcome": "success"}
     if batch:
         (batches,) = instruments["cratis.chronicle.event_sequence.batch_appends"].data.data_points
         assert batches.value == 1
+        assert batches.attributes == metric_labels
 
 
 @pytest.mark.parametrize("exception", [False, True], ids=["rejected", "exception"])
@@ -199,6 +209,7 @@ async def test_append_failure_is_recorded_without_sensitive_details(
     metric = "append_errors" if exception else "constraint_violations"
     (point,) = instruments[f"cratis.chronicle.event_sequence.{metric}"].data.data_points
     assert point.value == 1
+    assert point.attributes == {"cratis.event_sequence.id": "inbound", "cratis.event_type.id": "item-added"}
 
 
 @pytest.mark.parametrize("is_reducer", [False, True], ids=["reactor", "reducer"])
@@ -271,14 +282,13 @@ async def test_observer_handling_records_delivery_scope_and_sanitizes_failure(
     assert span.attributes is not None
     outcome = "error" if is_reducer else "success"
     dimensions = {
-        "cratis.event_store.name": "warehouse",
-        "cratis.event_store.namespace": "testing",
         "cratis.event_sequence.id": "inbound",
         "cratis.observer.id": "index-items",
         "cratis.observer.type": kind,
         "cratis.chronicle.observer.outcome": outcome,
     }
     assert span.attributes == {
+        **_ROUTING_LABELS,
         **dimensions,
         "cratis.event_type.id": "item-added",
         "cratis.event_type.generation": 2,
@@ -306,17 +316,16 @@ async def test_read_model_query_emits_a_span_and_duration(connection: Mock, sign
     (span,) = signals.spans.get_finished_spans()
     assert span.name == "cratis.chronicle.client.read_model.query"
     assert span.kind == trace.SpanKind.CLIENT
-    assert span.attributes == {
-        "cratis.event_store.name": "warehouse",
-        "cratis.event_store.namespace": "testing",
+    dimensions = {
         "cratis.event_sequence.id": "event-log",
         "cratis.chronicle.read_model.id": "item-count",
         "cratis.chronicle.read_model.operation": "get_instance_by_key",
         "cratis.chronicle.read_model.outcome": "success",
     }
+    assert span.attributes == {**_ROUTING_LABELS, **dimensions}
     duration = signals.metrics()["cratis.chronicle.read_model.query_duration"]
     (sample,) = duration.data.data_points
-    assert duration.unit == "s" and sample.count == 1
+    assert duration.unit == "s" and sample.count == 1 and sample.attributes == dimensions
 
 
 async def test_append_is_a_noop_for_telemetry_without_an_sdk(connection: Mock, event_log: EventSequence) -> None:

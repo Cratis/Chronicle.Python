@@ -8,7 +8,7 @@ from cratis_chronicle import ProjectionBuilder, event_type, projection
 
 @event_type
 @dataclass
-class AccountTouchedDeclarativeEvery:
+class AccountReviewed:
     reason: str
 
 
@@ -24,7 +24,7 @@ class AccountAuditDeclarativeEveryProjection:
     def define(self, builder: ProjectionBuilder) -> None:
         # Python attaches the audit mappings to each event type that should update them.
         (
-            builder.from_(AccountTouchedDeclarativeEvery)
+            builder.from_(AccountReviewed)
             .set("last_updated", from_context="occurred")
             .set("last_event_sequence", from_context="sequence_number")
             .set("last_correlation_id", from_context="correlation_id")

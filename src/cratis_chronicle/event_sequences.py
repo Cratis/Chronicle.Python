@@ -1124,6 +1124,7 @@ class EventSequence:
             attributes[_names.EVENT_TYPE_GENERATION] = request.EventType.Generation
             if request.EventSourceType:
                 attributes[_names.EVENT_SOURCE_TYPE] = request.EventSourceType
+        dimensions = _telemetry.instruments.metric_dimensions(dimensions)
         with _telemetry.operation(
             _telemetry.instruments.append_many if batch else _telemetry.instruments.append,
             attributes,
