@@ -21,6 +21,8 @@ import grpc
 from cratis_chronicle_contracts import clients_pb2, clients_pb2_grpc
 
 from ._compatibility import check_compatibility
+from ._trace_context import trace_context_interceptors
+from ._version import CLIENT_VERSION
 from .auth import BearerTokenPlugin
 from .connection_string import ChronicleConnectionOptions
 from .errors import ChronicleConnectionError, InsecureTransportError
@@ -165,6 +167,7 @@ class ChronicleConnection:
                 ("grpc.max_receive_message_length", _MAX_MESSAGE_SIZE),
                 ("grpc.max_send_message_length", _MAX_MESSAGE_SIZE),
             ],
+            interceptors=trace_context_interceptors(),
         )
 
         try:
@@ -193,7 +196,7 @@ class ChronicleConnection:
                     self.stub(clients_pb2_grpc.ConnectionServiceStub),
                     endpoint=self._authority(),
                     client_type=CLIENT_TYPE,
-                    client_version=_client_version(),
+                    client_version=CLIENT_VERSION,
                 ),
                 timeout,
             )
@@ -260,7 +263,7 @@ class ChronicleConnection:
         """Run one session: the kernel streams a keep-alive each second, and each one is answered."""
         request = clients_pb2.ConnectRequest(
             ConnectionId=connection_id,
-            ClientVersion=_client_version(),
+            ClientVersion=CLIENT_VERSION,
             IsRunningWithDebugger=sys.gettrace() is not None,
             ProcessId=os.getpid(),
             ProcessPath=sys.executable,
@@ -284,12 +287,3 @@ class ChronicleConnection:
                 self.lifecycle.mark_connected(connection_id)
         finally:
             call.cancel()
-
-
-def _client_version() -> str:
-    from importlib.metadata import PackageNotFoundError, version
-
-    try:
-        return version("cratis-chronicle")
-    except PackageNotFoundError:
-        return "0.0.0"

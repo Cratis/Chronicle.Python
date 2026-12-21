@@ -397,6 +397,37 @@ Same-named properties are mapped automatically unless `builder.no_auto_map()` is
 `set_value`, `set(..., from_context="occurred")`, `add`, `subtract`, `decrement`, `count`, `join` for events of other
 event sources, and `children` for collections.
 
+### Model-bound projections
+
+The read model class can describe its projection itself. Class decorators name the events it is built from or removed
+with, and markers in `typing.Annotated` say how a field gets its value:
+
+```python
+from datetime import datetime
+from typing import Annotated
+
+from cratis_chronicle import from_event, increment, removed_with, set_from, set_from_context
+
+
+@from_event(BookAdded)
+@removed_with(BookRemoved)
+@dataclass
+class Book:
+    title: str = ""
+    author: str = ""
+    added: Annotated[datetime | None, set_from_context(BookAdded, "occurred")] = None
+    times_borrowed: Annotated[int, increment(BookBorrowed)] = 0
+    last_borrower: Annotated[str, set_from(BookBorrowed, "borrower")] = ""
+```
+
+The kernel receives the same definition as from the equivalent declarative projection, with the read model id as the
+projection id. Same-named properties are mapped automatically unless the class is decorated with `@no_auto_map`;
+`not_projected` keeps a field out of auto-mapping. The field markers are `set_from`, `set_from_context`,
+`set_from_event_source_id`, `set_value`, `add_from`, `subtract_from`, `increment`, `decrement`, `count`, `join` and
+`children_from` (with `removed_with` on the same field to remove a child). Every class decorator registers the read
+model as a projection; a read model with field markers only needs `@model_bound`, which also sets the projection id and
+event sequence. `@not_rewindable` stops replays.
+
 ## Reactors
 
 A reactor runs side effects as events are appended:
@@ -448,6 +479,27 @@ A replay can repeat reactor side effects. `replay` returns a job id if the kerne
 completion signal. `fast_forward(observer_id)` skips pending events and discards outstanding partition failures
 rather than retrying them. An `ACCEPTED` retry or fast-forward outcome means the kernel queued the operation,
 not that it finished.
+
+## Behavior patterns
+
+Use `store.patterns.patterns_at(scope)` to discover which actions a scope, usually a user, typically takes at the
+current moment. Use `get_patterns(scope, facets)` when you already know the action and want to match established
+patterns: it only returns patterns whose facets are all in the query, including the command type if the pattern
+names one. Both return `BehaviorPattern` values or an empty list when nothing matches above the server threshold.
+
+```python
+from cratis_chronicle import FacetName, FacetSet
+
+patterns = await store.patterns.patterns_at("clerk-42")
+invoice_patterns = await store.patterns.patterns_at(
+    "clerk-42", also_constraining=FacetSet().with_(FacetName.AGGREGATE_TYPE, "Invoice")
+)
+```
+
+To ask about another time, pass `moment` as a `datetime`. It defaults to now in the application's local timezone.
+An explicit moment uses its own offset without converting to UTC; a naive value is treated as UTC. The derived
+`Day` and `TimeBucket` replace any supplied values for those facets. Use `to_time_bucket(moment)` from
+`cratis_chronicle` when you need the same time bucket in application code.
 
 ## Constraints
 

@@ -28,6 +28,7 @@ from typing import Any, TypeVar, cast
 from cratis_chronicle_contracts import observation_reducers_pb2 as contracts
 from cratis_chronicle_contracts import observation_reducers_pb2_grpc
 
+from ._telemetry import observer_handling
 from .connection import ChronicleConnection
 from .errors import InvalidArtifactError
 from .event_sequences import EVENT_LOG, EventSequence, deserialize_event, event_context_from_contract
@@ -195,7 +196,7 @@ class Reducers:
                 return None
             if message.Partitions:
                 outcomes = [
-                    await self._reduce(instance, handlers, model, p.Partition, p.InitialState, p.Events, pinned)
+                    await self._reduce(instance, handlers, model, p.Partition, p.InitialState, p.Events, descriptor)
                     for p in message.Partitions
                 ]
                 result = contracts.ReducerResult(
@@ -203,7 +204,7 @@ class Reducers:
                 )
             else:
                 outcome = await self._reduce(
-                    instance, handlers, model, message.Partition, message.InitialState, message.Events, pinned
+                    instance, handlers, model, message.Partition, message.InitialState, message.Events, descriptor
                 )
                 result = contracts.ReducerResult(
                     DeliveryId=message.DeliveryId,
@@ -235,8 +236,9 @@ class Reducers:
         partition: str,
         initial_state: str,
         events: Any,
-        pinned: bool,
+        descriptor: ReducerDescriptor,
     ) -> PartitionOutcome:
+        pinned = descriptor.generation_delivery == EventGenerationDelivery.PINNED
         last = NONE_OBSERVED
         try:
             data = load_json(initial_state) if initial_state else None
@@ -248,13 +250,14 @@ class Reducers:
             handler = handlers.get(context.event_type.id)
             if handler is not None:
                 try:
-                    event = deserialize_event(
-                        self._event_types,
-                        context.event_type.id,
-                        appended.Content,
-                        event_class=handler.event_class if pinned else None,
-                    )
-                    state = await invoke_handler(instance, handler, event, context, state)
+                    with observer_handling("reducer", descriptor.id, descriptor.event_sequence_id, context):
+                        event = deserialize_event(
+                            self._event_types,
+                            context.event_type.id,
+                            appended.Content,
+                            event_class=handler.event_class if pinned else None,
+                        )
+                        state = await invoke_handler(instance, handler, event, context, state)
                 except Exception as error:  # noqa: BLE001 - a failing handler fails its partition
                     return PartitionOutcome.failure(partition, last, error)
             last = context.sequence_number

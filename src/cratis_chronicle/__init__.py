@@ -3,8 +3,7 @@
 
 """Python client for Cratis Chronicle."""
 
-from importlib.metadata import PackageNotFoundError, version
-
+from ._version import CLIENT_VERSION as __version__
 from .artifacts import Artifacts
 from .branches import (
     Branch,
@@ -84,6 +83,26 @@ from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
 from .external_services import ExternalServiceBuilder
 from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
+from .migrations import MigrationBuilder, ValueMapBuilder, event_type_migration, registered_migrations
+from .model_bound import (
+    add_from,
+    children_from,
+    count,
+    decrement,
+    from_event,
+    increment,
+    join,
+    model_bound,
+    no_auto_map,
+    not_projected,
+    not_rewindable,
+    removed_with,
+    set_from,
+    set_from_context,
+    set_from_event_source_id,
+    set_value,
+    subtract_from,
+)
 from .observers import (
     FailedPartition,
     FailedPartitionAttempt,
@@ -95,6 +114,7 @@ from .observers import (
     ObserverState,
     PartitionRetryOutcome,
 )
+from .patterns import BehaviorPattern, FacetName, FacetSet, Patterns, TimeBucket, to_time_bucket
 from .projections import ProjectionBuilder, ProjectionRegistrationError, projection
 from .reactors import reactor
 from .read_models import ReadModelChangeset, ReadModelChangeType, ReadModelSnapshot, read_model
@@ -111,13 +131,9 @@ from .scheduled_appends import (
     ScheduleStatus,
 )
 from .tags import NamedTag, tag
+from .telemetry import WellKnownTelemetryNames
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
 from .token_provider import DEFAULT_TOKEN_LIFETIME_SECONDS, OAuthTokenProvider
-
-try:
-    __version__ = version("cratis-chronicle")
-except PackageNotFoundError:
-    __version__ = "0.0.0"
 
 __all__ = [
     "DEFAULT_TOKEN_LIFETIME_SECONDS",
@@ -145,6 +161,7 @@ __all__ = [
     "AppendResult",
     "AppendedEvent",
     "Artifacts",
+    "BehaviorPattern",
     "Branch",
     "BranchLease",
     "BranchNotFoundError",
@@ -176,6 +193,8 @@ __all__ = [
     "EventStore",
     "EventStreamDefinition",
     "EventType",
+    "FacetName",
+    "FacetSet",
     "FailedPartition",
     "FailedPartitionAttempt",
     "FailureKind",
@@ -195,38 +214,63 @@ __all__ = [
     "InvalidPortError",
     "MalformedConnectionStringError",
     "MissingHostError",
+    "MigrationBuilder",
+    "ValueMapBuilder",
     "NamedTag",
     "ObserverRunningState",
     "ObserverState",
     "Observers",
     "PartitionRetryOutcome",
+    "Patterns",
     "ProjectionBuilder",
     "ProjectionRegistrationError",
     "ReadModelChangeType",
     "ReadModelChangeset",
     "ReadModelSnapshot",
     "Routed",
+    "TimeBucket",
     "UnknownEventSourceError",
     "UnknownEventStreamError",
     "UnknownEventTypeError",
     "UnsupportedOptionError",
     "UnsupportedSchemeError",
+    "WellKnownTelemetryNames",
     "__version__",
+    "add_from",
     "causation",
+    "children_from",
     "concept",
     "constraint",
     "correlation",
+    "count",
+    "decrement",
     "event_source",
     "event_type",
+    "event_type_migration",
+    "from_event",
     "identity",
+    "increment",
     "is_valid_rehearsal_name",
+    "join",
+    "model_bound",
+    "no_auto_map",
+    "not_projected",
+    "not_rewindable",
     "parse_connection_string",
     "projection",
     "reactor",
     "read_model",
     "reducer",
+    "registered_migrations",
+    "removed_with",
     "runs_in_branch",
+    "set_from",
+    "set_from_context",
+    "set_from_event_source_id",
+    "set_value",
+    "subtract_from",
     "tag",
+    "to_time_bucket",
     "SCHEDULED_APPENDS_CAPABILITY",
     "CancelResult",
     "CancelStatus",

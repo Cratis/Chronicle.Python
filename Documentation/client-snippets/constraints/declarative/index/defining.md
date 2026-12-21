@@ -6,13 +6,13 @@ from cratis_chronicle import ConstraintBuilder, constraint, event_type
 
 @event_type
 @dataclass
-class ConstraintsDeclarativeIndexProjectCreated:
+class WorkspaceProjectCreated:
     name: str
 
 
 @event_type
 @dataclass
-class ConstraintsDeclarativeIndexProjectRemoved:
+class WorkspaceProjectRemoved:
     pass
 
 
@@ -21,7 +21,7 @@ class ConstraintsDeclarativeIndexUniqueProjectName:
     def define(self, builder: ConstraintBuilder) -> None:
         (
             builder.unique("ConstraintsDeclarativeIndexUniqueProjectName")
-            .on(ConstraintsDeclarativeIndexProjectCreated, "name")
-            .removed_with(ConstraintsDeclarativeIndexProjectRemoved)
+            .on(WorkspaceProjectCreated, "name")
+            .removed_with(WorkspaceProjectRemoved)
         )
 ```

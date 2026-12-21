@@ -22,6 +22,7 @@ from cratis_chronicle_contracts import (
 )
 from cratis_chronicle_contracts.protobuf_net import bcl_pb2
 
+from ._telemetry import read_model_query
 from ._wire import ensure_query_succeeded, from_bcl_guid, parse_datetime
 from .connection import ChronicleConnection
 from .errors import ChronicleConnectionError, InvalidArtifactError
@@ -240,65 +241,72 @@ class ReadModels:
         Passive reads require a registered reducer and use its event sequence.
         """
         descriptor = read_model_descriptor_of(cls)
-        if descriptor.passive:
-            passive_reader = self._passive_readers.get(cls)
-            if passive_reader is None:
-                raise InvalidArtifactError(f"Register a reducer before reading passive read model '{descriptor.id}'")
-            return cast("T | None", await passive_reader(str(key)))
-        response = await self._stub.GetInstanceByKey(
-            readmodels_pb2.GetInstanceByKeyRequest(
-                EventStore=self._event_store,
-                Namespace=self._namespace,
-                ReadModelIdentifier=descriptor.id,
-                EventSequenceId=event_sequence_id,
-                ReadModelKey=str(key),
+        with read_model_query(
+            self._event_store, self._namespace, descriptor.id, "get_instance_by_key", event_sequence_id
+        ):
+            if descriptor.passive:
+                passive_reader = self._passive_readers.get(cls)
+                if passive_reader is None:
+                    raise InvalidArtifactError(
+                        f"Register a reducer before reading passive read model '{descriptor.id}'"
+                    )
+                return cast("T | None", await passive_reader(str(key)))
+            response = await self._stub.GetInstanceByKey(
+                readmodels_pb2.GetInstanceByKeyRequest(
+                    EventStore=self._event_store,
+                    Namespace=self._namespace,
+                    ReadModelIdentifier=descriptor.id,
+                    EventSequenceId=event_sequence_id,
+                    ReadModelKey=str(key),
+                )
             )
-        )
-        if not response.ReadModel or response.ReadModel == "null":
-            return None
-        data = load_json(response.ReadModel)
-        if not data:
-            return None
-        return from_wire(cls, data)  # type: ignore[no-any-return]
+            if not response.ReadModel or response.ReadModel == "null":
+                return None
+            data = load_json(response.ReadModel)
+            if not data:
+                return None
+            return from_wire(cls, data)  # type: ignore[no-any-return]
 
     async def get_all_instances(
         self, cls: type[T], *, event_sequence_id: str = EVENT_LOG, event_count: int | None = None
     ) -> list[T]:
         """Get all instances, or rebuild their state from the first ``event_count`` events when given."""
         model_id = _non_passive_model_id(cls, "list instances")
-        response = await self._stub.GetAllInstances(
-            readmodels_pb2.GetAllInstancesRequest(
-                EventStore=self._event_store,
-                Namespace=self._namespace,
-                ReadModelIdentifier=model_id,
-                EventSequenceId=event_sequence_id,
-                EventCount=_UNLIMITED_EVENT_COUNT if event_count is None else event_count,
+        with read_model_query(self._event_store, self._namespace, model_id, "get_all_instances", event_sequence_id):
+            response = await self._stub.GetAllInstances(
+                readmodels_pb2.GetAllInstancesRequest(
+                    EventStore=self._event_store,
+                    Namespace=self._namespace,
+                    ReadModelIdentifier=model_id,
+                    EventSequenceId=event_sequence_id,
+                    EventCount=_UNLIMITED_EVENT_COUNT if event_count is None else event_count,
+                )
             )
-        )
-        return [from_json(cls, instance) for instance in response.Instances]
+            return [from_json(cls, instance) for instance in response.Instances]
 
     async def get_instances(self, cls: type[T], *, skip: int = 0, take: int = 50) -> list[T]:
         """Get a window of instances from the materialized sink, without replaying events."""
         model_id = _non_passive_model_id(cls, "list instances")
         if take <= 0:
             return []
-        skip = max(0, skip)
-        page, local_skip = divmod(skip, take)
-        page_size = take
-        if local_skip:
-            # The kernel offsets by Page * PageSize; fetch a covering range for a non-aligned skip.
-            page, page_size, local_skip = 0, min(_MAX_PAGE_SIZE, skip + take), skip
-        stub = self._connection.stub(readmodels_pb2_grpc.MaterializedReadModelsStub)
-        response = await stub.GetInstances(
-            readmodels_pb2.GetInstancesRequest(
-                EventStore=self._event_store,
-                Namespace=self._namespace,
-                ReadModel=model_id,
-                Page=page,
-                PageSize=page_size,
+        with read_model_query(self._event_store, self._namespace, model_id, "get_instances"):
+            skip = max(0, skip)
+            page, local_skip = divmod(skip, take)
+            page_size = take
+            if local_skip:
+                # The kernel offsets by Page * PageSize; fetch a covering range for a non-aligned skip.
+                page, page_size, local_skip = 0, min(_MAX_PAGE_SIZE, skip + take), skip
+            stub = self._connection.stub(readmodels_pb2_grpc.MaterializedReadModelsStub)
+            response = await stub.GetInstances(
+                readmodels_pb2.GetInstancesRequest(
+                    EventStore=self._event_store,
+                    Namespace=self._namespace,
+                    ReadModel=model_id,
+                    Page=page,
+                    PageSize=page_size,
+                )
             )
-        )
-        return [from_json(cls, instance) for instance in response.Instances[local_skip : local_skip + take]]
+            return [from_json(cls, instance) for instance in response.Instances[local_skip : local_skip + take]]
 
     @asynccontextmanager
     async def observe(
@@ -357,26 +365,29 @@ class ReadModels:
     ) -> list[ReadModelSnapshot[T]]:
         """Replay a projection-backed instance, returning its snapshots by correlation group, oldest first."""
         model_id = _non_passive_model_id(cls, "get snapshots")
-        stub = self._connection.stub(readmodelexplorer_pb2_grpc.ReadModelExplorerStub)
-        response = await stub.AllSnapshotsForReadModel(
-            readmodelexplorer_pb2.AllSnapshotsForReadModelRequest(
-                EventStore=self._event_store,
-                Namespace=self._namespace,
-                ReadModel=model_id,
-                ReadModelKey=str(key),
-                EventSequenceId=event_sequence_id,
+        with read_model_query(self._event_store, self._namespace, model_id, "get_snapshots_by_key", event_sequence_id):
+            stub = self._connection.stub(readmodelexplorer_pb2_grpc.ReadModelExplorerStub)
+            response = await stub.AllSnapshotsForReadModel(
+                readmodelexplorer_pb2.AllSnapshotsForReadModelRequest(
+                    EventStore=self._event_store,
+                    Namespace=self._namespace,
+                    ReadModel=model_id,
+                    ReadModelKey=str(key),
+                    EventSequenceId=event_sequence_id,
+                )
             )
-        )
-        ensure_query_succeeded(response, "get read model snapshots")
-        return [
-            ReadModelSnapshot(
-                instance=from_json(cls, snapshot.Instance),
-                events=tuple(self._snapshot_event(event) for event in snapshot.Events),
-                occurred=parse_datetime(snapshot.Occurred.Value),
-                correlation_id=from_bcl_guid(snapshot.CorrelationId) if snapshot.HasField("CorrelationId") else None,
-            )
-            for snapshot in response.Data
-        ]
+            ensure_query_succeeded(response, "get read model snapshots")
+            return [
+                ReadModelSnapshot(
+                    instance=from_json(cls, snapshot.Instance),
+                    events=tuple(self._snapshot_event(event) for event in snapshot.Events),
+                    occurred=parse_datetime(snapshot.Occurred.Value),
+                    correlation_id=from_bcl_guid(snapshot.CorrelationId)
+                    if snapshot.HasField("CorrelationId")
+                    else None,
+                )
+                for snapshot in response.Data
+            ]
 
     def _snapshot_event(self, event: readmodelexplorer_pb2.Event) -> AppendedEvent:
         context = event_context_from_contract(event.Context, self._event_store, self._namespace)

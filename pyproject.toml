@@ -38,8 +38,10 @@ classifiers = [
 dependencies = [
     # Installed straight from the Chronicle repository until the contracts are published to PyPI. The build generates the
     # gRPC stubs from the committed .proto files, so the install needs network access to GitHub and git on the PATH.
-    "cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@main#subdirectory=Source/Clients/Python",
+    # Pinned to a released Chronicle tag so every install builds the same contracts; move it forward with a kernel release.
+    "cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.261.1#subdirectory=Source/Clients/Python",
     "grpcio>=1.83.0,<2",
+    "opentelemetry-api>=1.28,<2",
     "protobuf>=7.35.1,<8",
 ]
 
@@ -47,10 +49,11 @@ dependencies = [
 dev = [
     "build",
     "mypy",
+    "opentelemetry-sdk>=1.28,<2",
     "pytest-asyncio",
     "pytest",
     "pytest-cov",
-    "ruff",
+    "ruff==0.17.8",
     "twine",
     "types-grpcio",
 ]
@@ -83,6 +86,8 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+# .cratis/ai is the installed Cratis AI corpus; `cratis ai` owns it and overwrites local edits.
+extend-exclude = [".cratis"]
 
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "UP"]

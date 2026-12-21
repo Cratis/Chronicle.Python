@@ -6,14 +6,16 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import IntEnum
-from typing import Any, Protocol
+from functools import partial
+from typing import Any, Protocol, TypeVar
 
 from cratis_chronicle_contracts import sequences_pb2, sequences_pb2_grpc
 
+from . import _telemetry
 from ._wire import (
     ensure_command_succeeded,
     ensure_query_succeeded,
@@ -53,6 +55,7 @@ from .scheduled_appends import (
 )
 from .serialization import from_wire, load_json, to_json
 from .tags import NamedTag, _tags_of
+from .telemetry import WellKnownTelemetryNames as _names
 
 __all__ = [
     "EVENT_LOG",
@@ -414,6 +417,38 @@ def _append_many_result(
     )
 
 
+def _keyed_append_many_result(response: Any) -> AppendManyResult:
+    return _append_many_result(
+        response,
+        outcomes=tuple(_append_outcome(outcome) for outcome in response.Outcomes),
+        idempotency_conflicts=_idempotency_conflicts(response.IdempotencyConflicts),
+    )
+
+
+def _record_append_result(
+    result: AppendResult | AppendManyResult, observed: _telemetry.Operation, dimensions: _telemetry.Attributes
+) -> None:
+    if result.constraint_violations:
+        _telemetry.instruments.constraint_violations.add(len(result.constraint_violations), dimensions)
+    if result.errors:
+        _telemetry.instruments.append_errors.add(len(result.errors), dimensions)
+    if not result.is_success:
+        observed.reject("rejected")
+        return
+    if committed := _committed_events(result):
+        _telemetry.instruments.events_appended.add(committed, dimensions)
+    if isinstance(result, AppendResult):
+        observed.span.set_attribute(_names.SEQUENCE_NUMBER, result.sequence_number)
+
+
+def _committed_events(result: AppendResult | AppendManyResult) -> int:
+    if isinstance(result, AppendResult):
+        return int(result.outcome == AppendOutcome.COMMITTED)
+    if result.outcomes:
+        return result.outcomes.count(AppendOutcome.COMMITTED)
+    return len(result.sequence_numbers)
+
+
 def _schedule_results(response: Any) -> tuple[ScheduleResult, ...]:
     # Only a plain batch response carries schedules; a keyed batch response is a different message without the field.
     if not isinstance(response, sequences_pb2.AppendManyResponse):
@@ -462,6 +497,9 @@ _SINGLE_APPEND_CONTRACTS: dict[tuple[bool, bool], tuple[type[_SingleAppendReques
     (True, False): (sequences_pb2.AppendOnceRequest, "AppendOnce"),
     (True, True): (sequences_pb2.AppendOnceWithNamedTagsRequest, "AppendOnceWithNamedTags"),
 }
+
+
+_AppendResult = TypeVar("_AppendResult", AppendResult, AppendManyResult)
 
 
 class EventSequence:
@@ -640,9 +678,9 @@ class EventSequence:
             request.EventSource = route.definition.name
         if occurred is not None:
             request.Occurred.Value = format_datetime(occurred)
-        result = await getattr(self._stub, rpc_name)(request)
-        ensure_command_succeeded(result, "append an event")
-        return _append_result(result.Response, keyed=idempotency_key is not None)
+        return await self._send_append(
+            getattr(self._stub, rpc_name), request, partial(_append_result, keyed=idempotency_key is not None), count=1
+        )
 
     async def schedule_append(
         self,
@@ -876,9 +914,7 @@ class EventSequence:
         if occurred is not None:
             request.Occurred.Value = format_datetime(occurred)
         append = self._stub.AppendManyWithNamedTags if contract_tags else self._stub.AppendMany
-        result = await append(request)
-        ensure_command_succeeded(result, "append events")
-        return _append_many_result(result.Response)
+        return await self._send_append(append, request, _append_many_result, count=len(request.Events), batch=True)
 
     async def _append_many_for_event_sources(
         self,
@@ -919,9 +955,7 @@ class EventSequence:
         append = (
             self._stub.AppendManyForEventSourcesWithNamedTags if named_tags else self._stub.AppendManyForEventSources
         )
-        result = await append(request)
-        ensure_command_succeeded(result, "append events")
-        return _append_many_result(result.Response)
+        return await self._send_append(append, request, _append_many_result, count=len(request.Events), batch=True)
 
     async def append_many_with_schedules(
         self,
@@ -1069,14 +1103,45 @@ class EventSequence:
             ConcurrencyScopes=await self._batch_concurrency_scopes(source_id, resolved, concurrency_scope, keyed=True),
         )
         append = self._stub.AppendManyOnceWithNamedTags if contract_tags else self._stub.AppendManyOnce
-        result = await append(request)
-        ensure_command_succeeded(result, "append events")
-        response = result.Response
-        return _append_many_result(
-            response,
-            outcomes=tuple(_append_outcome(outcome) for outcome in response.Outcomes),
-            idempotency_conflicts=_idempotency_conflicts(response.IdempotencyConflicts),
+        return await self._send_append(
+            append, request, _keyed_append_many_result, count=len(request.Events), batch=True
         )
+
+    async def _send_append(
+        self,
+        rpc: Callable[[Any], Awaitable[Any]],
+        request: Any,
+        parse: Callable[[Any], _AppendResult],
+        *,
+        count: int,
+        batch: bool = False,
+    ) -> _AppendResult:
+        dimensions = _telemetry.routing_attributes(self._event_store, self._namespace, self.id)
+        attributes: _telemetry.Attributes = {**dimensions, _names.EVENT_COUNT: count}
+        if not batch:
+            dimensions[_names.EVENT_TYPE_ID] = request.EventType.Id
+            attributes[_names.EVENT_TYPE_ID] = request.EventType.Id
+            attributes[_names.EVENT_TYPE_GENERATION] = request.EventType.Generation
+            if request.EventSourceType:
+                attributes[_names.EVENT_SOURCE_TYPE] = request.EventSourceType
+        dimensions = _telemetry.instruments.metric_dimensions(dimensions)
+        with _telemetry.operation(
+            _telemetry.instruments.append_many if batch else _telemetry.instruments.append,
+            attributes,
+            dimensions,
+            correlation_id=str(from_bcl_guid(request.CorrelationId)),
+        ) as observed:
+            if batch:
+                _telemetry.instruments.batch_appends.add(1, dimensions)
+            try:
+                command = await rpc(request)
+                ensure_command_succeeded(command, "append events" if batch else "append an event")
+                result = parse(command.Response)
+            except Exception:
+                _telemetry.instruments.append_errors.add(1, dimensions)
+                raise
+            _record_append_result(result, observed, dimensions)
+            return result
 
     async def get_for_event_source_id(
         self,

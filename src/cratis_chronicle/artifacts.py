@@ -1,7 +1,7 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""The client artifacts of an application: event types, reactors, reducers, projections and constraints.
+"""The client artifacts of an application: event types, migrations, reactors, reducers, projections and constraints.
 
 Every decorator records the class it decorates, so :meth:`Artifacts.discover` finds what is imported, and can import
 whole packages first. Pass an explicit :class:`Artifacts` to the client to register exactly what you list instead.
@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from .constraints import registered_constraints
 from .event_sources import EventSourceDefinition, registered_event_sources
 from .events import registered_event_types
+from .migrations import registered_migrations
 from .projections import registered_projections
 from .reactors import registered_reactors
 from .reducers import registered_reducers
@@ -24,7 +25,7 @@ from .reducers import registered_reducers
 __all__ = ["Artifacts", "InstanceFactory"]
 
 InstanceFactory = Callable[[type], object]
-"""Creates the instance of a reactor, reducer, projection or constraint class; plugs in a container."""
+"""Creates the instance of a migration, reactor, reducer, projection or constraint class; plugs in a container."""
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class Artifacts:
     constraints: tuple[type, ...] = ()
     instance_factory: InstanceFactory = field(default=lambda cls: cls())
     event_sources: tuple[type | EventSourceDefinition, ...] = ()
+    migrations: tuple[type, ...] = ()
 
     @classmethod
     def discover(cls, *packages: str, instance_factory: InstanceFactory | None = None) -> Artifacts:
@@ -51,6 +53,7 @@ class Artifacts:
             projections=tuple(registered_projections()),
             constraints=tuple(registered_constraints()),
             event_sources=tuple(registered_event_sources()),
+            migrations=tuple(registered_migrations()),
             **({"instance_factory": instance_factory} if instance_factory else {}),
         )
 
@@ -64,6 +67,7 @@ class Artifacts:
         events, reactors, reducers = registered_event_types(), registered_reactors(), registered_reducers()
         projections, constraints = registered_projections(), set(registered_constraints())
         sources = registered_event_sources()
+        migrations = set(registered_migrations())
         return cls(
             event_types=tuple(item for item in classes if item in events),
             reactors=tuple(item for item in classes if item in reactors),
@@ -71,6 +75,7 @@ class Artifacts:
             projections=tuple(item for item in classes if item in projections),
             constraints=tuple(item for item in classes if item in constraints),
             event_sources=tuple(item for item in items if isinstance(item, EventSourceDefinition) or item in sources),
+            migrations=tuple(filter(migrations.__contains__, classes)),
             **({"instance_factory": instance_factory} if instance_factory else {}),
         )
 

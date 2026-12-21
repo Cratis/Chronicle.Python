@@ -1,3 +1,9 @@
-```text
-The Python client does not support this workflow yet.
+```python
+from cratis_chronicle import reactor, tag
+
+
+@tag("Notifications")
+@reactor
+class TaggingOrderConfirmationReactor:
+    pass
 ```
