@@ -94,6 +94,22 @@ The core Chronicle repository owns the value contract; the other clients are evi
   check.
 - Event type id filters are one comma-joined string, not a repeated field.
 
+## Adding a field to a registered event generation
+
+From Chronicle 19.268.0, a text, list or object field added to a registered generation must be
+nullable or have a default. Numbers and booleans do not need a default. The kernel records the
+default for a field added in place and fills it in when reading older events. Use a constant: the
+kernel refuses changes to a recorded default. Use a new generation to change it.
+
+Python sends dataclass field defaults separately from the schema. It omits `None` and only runs
+`default_factory` for `list`, `dict`, `set`, `frozenset` and `tuple`, which produce empty containers.
+Other factories may produce different values each time and are not used for registration.
+The kernel [does not apply these proposals on first registration][first-registration];
+it [applies them to additions to a stored generation][added-default].
+
+[first-registration]: https://github.com/Cratis/Chronicle/blob/v19.269.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L23-L28
+[added-default]: https://github.com/Cratis/Chronicle/blob/v19.269.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L39-L48
+
 ## Observation protocol
 
 Reactors and reducers open a bidirectional `Observe` stream. The first message registers the observer under the

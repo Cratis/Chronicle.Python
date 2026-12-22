@@ -156,19 +156,24 @@ def _serialize(value: Any, *, exact_decimals: bool) -> Any:
 
 def to_json(value: Any) -> str:
     """Serialize a value to a JSON string. See :func:`serialize`; a ``Decimal`` keeps its exact digits."""
-    return _dumps(_serialize(value, exact_decimals=True))
+    return _to_json(value, allow_nan=True)
 
 
-def _dumps(value: Any) -> str:
+def _to_json(value: Any, *, allow_nan: bool) -> str:
+    return _dumps(_serialize(value, exact_decimals=True), allow_nan=allow_nan)
+
+
+def _dumps(value: Any, *, allow_nan: bool) -> str:
     """Compact JSON, like ``json.dumps``, writing a fractional ``Decimal`` as a number with its exact digits."""
     if isinstance(value, Decimal):
         # Fixed point while it stays short; exponent notation otherwise, so the text cannot outgrow the digits.
         return format(value, "f") if -_FIXED_POINT_LIMIT <= value.adjusted() <= _FIXED_POINT_LIMIT else str(value)
     if isinstance(value, dict):
-        return "{" + ",".join(f"{json.dumps(key)}:{_dumps(item)}" for key, item in value.items()) + "}"
+        entries = (f"{json.dumps(key)}:{_dumps(item, allow_nan=allow_nan)}" for key, item in value.items())
+        return "{" + ",".join(entries) + "}"
     if isinstance(value, list):
-        return "[" + ",".join(_dumps(item) for item in value) + "]"
-    return json.dumps(value)
+        return "[" + ",".join(_dumps(item, allow_nan=allow_nan) for item in value) + "]"
+    return json.dumps(value, allow_nan=allow_nan)
 
 
 def load_json(text: str) -> Any:
