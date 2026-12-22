@@ -31,7 +31,7 @@ recreated by hand here; a wrong or missing contract is fixed in the Chronicle re
 repository:
 
 ```text
-cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.261.1#subdirectory=Source/Clients/Python
+cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.269.0#subdirectory=Source/Clients/Python
 ```
 
 The generated modules are not committed in Chronicle; the package's build hook (`hatch_build.py`) runs its

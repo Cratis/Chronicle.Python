@@ -72,7 +72,7 @@ jobs:
     services:
       chronicle:
         # Pinned by digest; move it forward with the contracts the client is installed with.
-        image: cratis/chronicle:19.210.1-development@sha256:88da77a1efac8b27366742493c912c0393303fc9c1c5a88bc408cd4c2e19e89e
+        image: cratis/chronicle:19.269.0-development@sha256:5eeb21d8c8cd0b7cc6f3461bff6683dcbe3f9e21093d44ec51726a724ae0b54d
         ports:
           - 35000:35000
 
