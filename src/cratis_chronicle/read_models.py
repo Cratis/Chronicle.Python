@@ -22,6 +22,7 @@ from cratis_chronicle_contracts import (
 )
 from cratis_chronicle_contracts.protobuf_net import bcl_pb2
 
+from ._read_retry import _retry_read
 from ._telemetry import read_model_query
 from ._wire import ensure_query_succeeded, from_bcl_guid, parse_datetime
 from .connection import ChronicleConnection
@@ -251,14 +252,16 @@ class ReadModels:
                         f"Register a reducer before reading passive read model '{descriptor.id}'"
                     )
                 return cast("T | None", await passive_reader(str(key)))
-            response = await self._stub.GetInstanceByKey(
+            # This request leaves SessionId empty; a session read is not safe to retry.
+            response = await _retry_read(
+                self._stub.GetInstanceByKey,
                 readmodels_pb2.GetInstanceByKeyRequest(
                     EventStore=self._event_store,
                     Namespace=self._namespace,
                     ReadModelIdentifier=descriptor.id,
                     EventSequenceId=event_sequence_id,
                     ReadModelKey=str(key),
-                )
+                ),
             )
             if not response.ReadModel or response.ReadModel == "null":
                 return None
@@ -273,14 +276,15 @@ class ReadModels:
         """Get all instances, or rebuild their state from the first ``event_count`` events when given."""
         model_id = _non_passive_model_id(cls, "list instances")
         with read_model_query(self._event_store, self._namespace, model_id, "get_all_instances", event_sequence_id):
-            response = await self._stub.GetAllInstances(
+            response = await _retry_read(
+                self._stub.GetAllInstances,
                 readmodels_pb2.GetAllInstancesRequest(
                     EventStore=self._event_store,
                     Namespace=self._namespace,
                     ReadModelIdentifier=model_id,
                     EventSequenceId=event_sequence_id,
                     EventCount=_UNLIMITED_EVENT_COUNT if event_count is None else event_count,
-                )
+                ),
             )
             return [from_json(cls, instance) for instance in response.Instances]
 
@@ -297,14 +301,15 @@ class ReadModels:
                 # The kernel offsets by Page * PageSize; fetch a covering range for a non-aligned skip.
                 page, page_size, local_skip = 0, min(_MAX_PAGE_SIZE, skip + take), skip
             stub = self._connection.stub(readmodels_pb2_grpc.MaterializedReadModelsStub)
-            response = await stub.GetInstances(
+            response = await _retry_read(
+                stub.GetInstances,
                 readmodels_pb2.GetInstancesRequest(
                     EventStore=self._event_store,
                     Namespace=self._namespace,
                     ReadModel=model_id,
                     Page=page,
                     PageSize=page_size,
-                )
+                ),
             )
             return [from_json(cls, instance) for instance in response.Instances[local_skip : local_skip + take]]
 
