@@ -100,6 +100,7 @@ From Chronicle 19.268.0, a text, list or object field added to a registered gene
 nullable or have a default. Numbers and booleans do not need a default. The kernel records the
 default for a field added in place and fills it in when reading older events. Use a constant: the
 kernel refuses changes to a recorded default. Use a new generation to change it.
+An object default also changes if its class gains a field with a default, and the kernel then refuses it.
 
 Python sends dataclass field defaults separately from the schema. It omits `None` and only runs
 `default_factory` for `list`, `dict`, `set`, `frozenset` and `tuple`, which produce empty containers.

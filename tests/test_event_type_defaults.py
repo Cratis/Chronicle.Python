@@ -1,6 +1,7 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+import json
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -15,6 +16,7 @@ import pytest
 from cratis_chronicle import EventStore, concept, event_type, parse_connection_string
 from cratis_chronicle.connection import ChronicleConnection
 from cratis_chronicle.schemas import json_schema_text
+from cratis_chronicle.serialization import serialize, to_json
 
 
 @concept
@@ -62,6 +64,28 @@ class RoutedOrder:
     other_addresses: dict[str, Address]
 
 
+@concept
+@dataclass(frozen=True)
+class AllowedQuantities:
+    value: set[int]
+
+
+@dataclass(frozen=True)
+class OrderRules:
+    limits: list[tuple[dict[str, AllowedQuantities]]]
+
+
+@event_type(id="order-placed", generation=2)
+@dataclass(frozen=True)
+class RestrictedOrder:
+    quantities: frozenset[int] = frozenset(range(20))
+    rules: OrderRules = OrderRules([({"retail": AllowedQuantities(set(range(20)))},)])
+
+
+class PythonOnlyDefault:
+    __annotations__ = {"value": "UnavailableType"}
+
+
 def _computed_default() -> str:
     pytest.fail("Registration must not run application default factories")
 
@@ -77,6 +101,7 @@ class OptionalOrder:
     approvals: tuple[str, ...] = field(default_factory=tuple)
     reference: str = field(default_factory=_computed_default)
     opaque: object = object()
+    unresolved: object = PythonOnlyDefault()
     not_a_number: float = float("nan")
     internal: str = field(init=False, default="local")
     kind: ClassVar[str] = "order"
@@ -102,7 +127,15 @@ class OptionalOrder:
                 "/properties/orderLines/items/properties/unit": '"ea"',
             },
         ),
-        (
+        pytest.param(
+            RestrictedOrder,
+            {
+                "/properties/quantities": "[0,1,10,11,12,13,14,15,16,17,18,19,2,3,4,5,6,7,8,9]",
+                "/properties/rules": '{"limits":[[{"retail":[0,1,10,11,12,13,14,15,16,17,18,19,2,3,4,5,6,7,8,9]}]]}',
+            },
+            id="unordered-defaults",
+        ),
+        pytest.param(
             OptionalOrder,
             {
                 "/properties/tags": "[]",
@@ -111,6 +144,7 @@ class OptionalOrder:
                 "/properties/labels": "[]",
                 "/properties/approvals": "[]",
             },
+            id="python-only-defaults",
         ),
     ],
 )
@@ -140,3 +174,11 @@ async def test_registering_event_types_sends_declared_defaults_separately_for_ea
     assert '"default":' not in current.Schema
     if event_class is OptionalOrder:
         assert '"note":{"type":["string","null"]}' in current.Schema
+
+
+@pytest.mark.parametrize("collection", [set, frozenset])
+def test_event_content_keeps_set_iteration_order(collection: type) -> None:
+    quantities = collection(range(20))
+
+    assert serialize(quantities) == list(quantities)
+    assert to_json(quantities) == json.dumps(list(quantities), separators=(",", ":"))

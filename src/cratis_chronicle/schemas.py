@@ -20,7 +20,7 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Union, get_args, get_origin
 
-from .serialization import _fields, _to_json, camel_case
+from .serialization import _default_to_json, _fields, camel_case
 
 __all__ = ["json_schema", "json_schema_text"]
 
@@ -121,8 +121,8 @@ def _collect_defaults(fields: list[dataclasses.Field[Any]], path: str, defaults:
         if value is None:
             continue
         try:
-            encoded = _to_json(value, allow_nan=False)
-        except (TypeError, ValueError, OverflowError, RecursionError):
+            encoded = _default_to_json(value)
+        except Exception:
             # A Python-only default must not block registration of an existing schema.
             continue
         if encoded != "null":

@@ -20,6 +20,7 @@ import sys
 import types
 import typing
 import uuid
+from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, TypeVar, Union, cast, get_args, get_origin, get_type_hints
@@ -111,11 +112,11 @@ def serialize(value: Any) -> Any:
     return _serialize(value, exact_decimals=False)
 
 
-def _serialize(value: Any, *, exact_decimals: bool) -> Any:
+def _serialize(value: Any, *, exact_decimals: bool, sort_sets: bool = False) -> Any:
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, enum.Enum):
-        return _serialize(value.value, exact_decimals=exact_decimals)
+        return _serialize(value.value, exact_decimals=exact_decimals, sort_sets=sort_sets)
     if isinstance(value, (int, float)):
         return value
     if isinstance(value, Decimal):
@@ -138,29 +139,39 @@ def _serialize(value: Any, *, exact_decimals: bool) -> Any:
         return format_timedelta(value)
     if isinstance(value, dict):
         return {
-            str(_serialize(key, exact_decimals=False)): _serialize(item, exact_decimals=exact_decimals)
+            str(_serialize(key, exact_decimals=False, sort_sets=sort_sets)): _serialize(
+                item, exact_decimals=exact_decimals, sort_sets=sort_sets
+            )
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple, set, frozenset)):
-        return [_serialize(item, exact_decimals=exact_decimals) for item in value]
+        return _serialize_collection(value, exact_decimals=exact_decimals, sort_sets=sort_sets)
     if dataclasses.is_dataclass(value) or hasattr(type(value), "__annotations__"):
         cls = type(value)
         if hasattr(cls, "__concept__"):
-            return _serialize(value.value, exact_decimals=exact_decimals)
+            return _serialize(value.value, exact_decimals=exact_decimals, sort_sets=sort_sets)
         return {
-            camel_case(name): _serialize(getattr(value, name, None), exact_decimals=exact_decimals)
+            camel_case(name): _serialize(getattr(value, name, None), exact_decimals=exact_decimals, sort_sets=sort_sets)
             for name in _fields(cls)
         }
     raise TypeError(f"Values of type '{type(value).__qualname__}' cannot be serialized")
 
 
+def _serialize_collection(value: Iterable[Any], *, exact_decimals: bool, sort_sets: bool) -> list[Any]:
+    items = [_serialize(item, exact_decimals=exact_decimals, sort_sets=sort_sets) for item in value]
+    if sort_sets and isinstance(value, (set, frozenset)):
+        items.sort(key=lambda item: _dumps(item, allow_nan=False))
+    return items
+
+
 def to_json(value: Any) -> str:
     """Serialize a value to a JSON string. See :func:`serialize`; a ``Decimal`` keeps its exact digits."""
-    return _to_json(value, allow_nan=True)
+    return _dumps(_serialize(value, exact_decimals=True), allow_nan=True)
 
 
-def _to_json(value: Any, *, allow_nan: bool) -> str:
-    return _dumps(_serialize(value, exact_decimals=True), allow_nan=allow_nan)
+def _default_to_json(value: Any) -> str:
+    """Encode a default proposal consistently across process restarts."""
+    return _dumps(_serialize(value, exact_decimals=True, sort_sets=True), allow_nan=False)
 
 
 def _dumps(value: Any, *, allow_nan: bool) -> str:
