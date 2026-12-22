@@ -12,6 +12,8 @@ from typing import TypeVar
 
 import grpc
 
+from .connection import ChronicleConnection
+
 _Request = TypeVar("_Request")
 _Response = TypeVar("_Response")
 _MAX_ATTEMPTS = 5
@@ -27,9 +29,12 @@ def _retry_after(error: grpc.aio.AioRpcError) -> float | None:
     return None
 
 
-async def _retry_read(rpc: Callable[[_Request], Awaitable[_Response]], request: _Request) -> _Response:
+async def _retry_read(
+    connection: ChronicleConnection, rpc: Callable[[_Request], Awaitable[_Response]], request: _Request
+) -> _Response:
+    channel = connection._channel
     backoff = 1.0
-    waited = 0.0
+    remaining = _MAX_TOTAL_WAIT
     for _ in range(_MAX_ATTEMPTS - 1):
         try:
             return await rpc(request)
@@ -37,11 +42,17 @@ async def _retry_read(rpc: Callable[[_Request], Awaitable[_Response]], request: 
             if error.code() != grpc.StatusCode.UNAVAILABLE:
                 raise
             retry_after = _retry_after(error)
-            delay = backoff * uniform(0.8, 1.2) if retry_after is None else retry_after * uniform(1.0, 1.2)
+            delay = backoff if retry_after is None else retry_after
             # Reads have no RPC deadline. Only the time budgeted for retry sleeps is capped.
-            if waited + delay > _MAX_TOTAL_WAIT:
+            if delay > remaining:
                 raise
+            # Jitter must not decide whether the delay fits the budget.
+            jitter = uniform(0.8, 1.2) if retry_after is None else uniform(1.0, 1.2)
+            delay = min(delay * jitter, remaining)
             await sleep(delay)
-            waited += delay
+            if connection._channel is not channel:
+                # The connection was closed during the wait, and the call belongs to the closed channel.
+                raise
+            remaining -= delay
             backoff = min(backoff * 1.5, _MAX_BACKOFF)
     return await rpc(request)

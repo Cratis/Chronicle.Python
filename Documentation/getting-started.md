@@ -317,8 +317,9 @@ to read a page from the materialized sink without replaying events. Both return 
 On gRPC `UNAVAILABLE`, the client retries these two reads and non-passive `get_instance_by_key` reads. It makes
 at most five attempts, budgets ten seconds in total for retry waits, and returns the last error if it cannot
 retry again. A valid `retry-after` trailer sets the minimum wait; if that wait does not fit, the client
-returns the error without retrying. The wait budget does not set a deadline on the read itself. Other gRPC
-statuses, snapshots, and passive reads are not retried.
+returns the error without retrying. A server that cannot be reached also gives `UNAVAILABLE`, so such a read can
+wait up to about ten seconds before it fails. The wait budget does not set a deadline on the read itself. Other
+gRPC statuses, snapshots, and passive reads are not retried.
 
 For a projection-backed model such as `Book` from [Projections](#projections), pass `event_count` to
 `get_all_instances` to rebuild the collection from the first events in the sequence. To see how one instance

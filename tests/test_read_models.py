@@ -53,10 +53,18 @@ def explorer() -> AsyncMock:
 
 
 @pytest.fixture
+def connection() -> ChronicleConnection:
+    return ChronicleConnection(parse_connection_string("chronicle://localhost:35000"))
+
+
+@pytest.fixture
 def store(
-    monkeypatch: pytest.MonkeyPatch, reads: AsyncMock, materialized: AsyncMock, explorer: AsyncMock
+    monkeypatch: pytest.MonkeyPatch,
+    connection: ChronicleConnection,
+    reads: AsyncMock,
+    materialized: AsyncMock,
+    explorer: AsyncMock,
 ) -> EventStore:
-    connection = ChronicleConnection(parse_connection_string("chronicle://localhost:35000"))
     stubs = {
         readmodels_pb2_grpc.ReadModelsStub: SimpleNamespace(GetAllInstances=reads),
         readmodels_pb2_grpc.MaterializedReadModelsStub: SimpleNamespace(GetInstances=materialized),
@@ -112,7 +120,7 @@ async def test_read_returns_the_last_unavailable_after_five_attempts(
 async def test_read_does_not_shorten_a_delay_that_exceeds_the_remaining_wait_budget(
     store: EventStore, reads: AsyncMock, retry_sleep: AsyncMock
 ) -> None:
-    last_error = _rpc_error(grpc.StatusCode.UNAVAILABLE, "5")
+    last_error = _rpc_error(grpc.StatusCode.UNAVAILABLE, "6")
     reads.side_effect = [_rpc_error(grpc.StatusCode.UNAVAILABLE, "4"), last_error]
 
     with pytest.raises(grpc.aio.AioRpcError) as raised:
@@ -121,6 +129,37 @@ async def test_read_does_not_shorten_a_delay_that_exceeds_the_remaining_wait_bud
     assert raised.value is last_error
     assert reads.await_count == 2
     retry_sleep.assert_awaited_once_with(4.8)
+
+
+async def test_read_caps_the_jitter_when_the_server_delay_nearly_fills_the_wait_budget(
+    store: EventStore, reads: AsyncMock, retry_sleep: AsyncMock
+) -> None:
+    reads.side_effect = [
+        _rpc_error(grpc.StatusCode.UNAVAILABLE, "9"),
+        readmodels_pb2.GetAllInstancesResponse(Instances=['{"unitCount":4}']),
+    ]
+
+    assert await store.read_models.get_all_instances(Stock) == [Stock(4)]
+    retry_sleep.assert_awaited_once_with(10.0)
+
+
+async def test_read_does_not_retry_after_the_connection_closes_during_the_wait(
+    store: EventStore, connection: ChronicleConnection, reads: AsyncMock, retry_sleep: AsyncMock
+) -> None:
+    connection._channel = AsyncMock()
+    error = _rpc_error(grpc.StatusCode.UNAVAILABLE)
+    reads.side_effect = error
+
+    async def close(_delay: float) -> None:
+        await connection.close()
+
+    retry_sleep.side_effect = close
+
+    with pytest.raises(grpc.aio.AioRpcError) as raised:
+        await store.read_models.get_all_instances(Stock)
+
+    assert raised.value is error
+    reads.assert_awaited_once()
 
 
 async def test_read_cancellation_ends_the_wait_without_retrying(

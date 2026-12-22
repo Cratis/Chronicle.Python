@@ -254,6 +254,7 @@ class ReadModels:
                 return cast("T | None", await passive_reader(str(key)))
             # This request leaves SessionId empty; a session read is not safe to retry.
             response = await _retry_read(
+                self._connection,
                 self._stub.GetInstanceByKey,
                 readmodels_pb2.GetInstanceByKeyRequest(
                     EventStore=self._event_store,
@@ -277,6 +278,7 @@ class ReadModels:
         model_id = _non_passive_model_id(cls, "list instances")
         with read_model_query(self._event_store, self._namespace, model_id, "get_all_instances", event_sequence_id):
             response = await _retry_read(
+                self._connection,
                 self._stub.GetAllInstances,
                 readmodels_pb2.GetAllInstancesRequest(
                     EventStore=self._event_store,
@@ -302,6 +304,7 @@ class ReadModels:
                 page, page_size, local_skip = 0, min(_MAX_PAGE_SIZE, skip + take), skip
             stub = self._connection.stub(readmodels_pb2_grpc.MaterializedReadModelsStub)
             response = await _retry_read(
+                self._connection,
                 stub.GetInstances,
                 readmodels_pb2.GetInstancesRequest(
                     EventStore=self._event_store,
