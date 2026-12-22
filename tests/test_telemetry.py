@@ -93,7 +93,7 @@ def signals(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> 
 
 @pytest.fixture
 def connection() -> Mock:
-    connection = Mock(spec=ChronicleConnection, lifecycle=ConnectionLifecycle())
+    connection = Mock(spec=ChronicleConnection, lifecycle=ConnectionLifecycle(), _channel=Mock())
     connection.lifecycle.mark_connected("connected")
     return connection
 
