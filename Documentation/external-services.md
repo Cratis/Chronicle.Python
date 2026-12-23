@@ -37,9 +37,11 @@ never asks the server for its types:
 ```python
 await event_store.external_services.register(
     "Spectrum",
-    lambda builder: builder.grpc("https://spectrum.example.com")
-    .with_grpc_descriptor_set_file("spectrum.desc")
-    .with_bearer_token(token),
+    lambda builder: (
+        builder.grpc("https://spectrum.example.com")
+        .with_grpc_descriptor_set_file("spectrum.desc")
+        .with_bearer_token(token)
+    ),
 )
 ```
 
