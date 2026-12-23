@@ -1,13 +1,16 @@
 # Copyright (c) Cratis. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+import asyncio
 import json
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import grpc
 import pytest
 from cratis_chronicle_contracts import (
     readmodelexplorer_pb2,
@@ -50,10 +53,18 @@ def explorer() -> AsyncMock:
 
 
 @pytest.fixture
+def connection() -> ChronicleConnection:
+    return ChronicleConnection(parse_connection_string("chronicle://localhost:35000"))
+
+
+@pytest.fixture
 def store(
-    monkeypatch: pytest.MonkeyPatch, reads: AsyncMock, materialized: AsyncMock, explorer: AsyncMock
+    monkeypatch: pytest.MonkeyPatch,
+    connection: ChronicleConnection,
+    reads: AsyncMock,
+    materialized: AsyncMock,
+    explorer: AsyncMock,
 ) -> EventStore:
-    connection = ChronicleConnection(parse_connection_string("chronicle://localhost:35000"))
     stubs = {
         readmodels_pb2_grpc.ReadModelsStub: SimpleNamespace(GetAllInstances=reads),
         readmodels_pb2_grpc.MaterializedReadModelsStub: SimpleNamespace(GetInstances=materialized),
@@ -63,6 +74,147 @@ def store(
     store = EventStore(connection, "warehouse", "testing")
     store.event_types.remember([StockAdjusted])
     return store
+
+
+@pytest.fixture
+def retry_sleep(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    sleep = AsyncMock()
+    monkeypatch.setattr("cratis_chronicle._read_retry.sleep", sleep)
+    monkeypatch.setattr("cratis_chronicle._read_retry.uniform", lambda _lower, upper: upper)
+    return sleep
+
+
+def _rpc_error(code: grpc.StatusCode, retry_after: str | None = None) -> grpc.aio.AioRpcError:
+    metadata = grpc.aio.Metadata() if retry_after is None else grpc.aio.Metadata(("retry-after", retry_after))
+    return grpc.aio.AioRpcError(code, grpc.aio.Metadata(), metadata)
+
+
+@pytest.mark.parametrize("paged", [False, True], ids=["all-instances", "materialized-page"])
+async def test_list_read_retries_after_the_server_delay(
+    store: EventStore, reads: AsyncMock, materialized: AsyncMock, retry_sleep: AsyncMock, paged: bool
+) -> None:
+    rpc = materialized if paged else reads
+    read = store.read_models.get_instances if paged else store.read_models.get_all_instances
+    response = readmodels_pb2.GetInstancesResponse if paged else readmodels_pb2.GetAllInstancesResponse
+    rpc.side_effect = [_rpc_error(grpc.StatusCode.UNAVAILABLE, "2"), response(Instances=['{"unitCount":4}'])]
+
+    assert await read(Stock) == [Stock(4)]
+    assert rpc.await_count == 2
+    retry_sleep.assert_awaited_once_with(2.4)
+
+
+async def test_read_returns_the_last_unavailable_after_five_attempts(
+    store: EventStore, reads: AsyncMock, retry_sleep: AsyncMock
+) -> None:
+    errors = [_rpc_error(grpc.StatusCode.UNAVAILABLE) for _ in range(5)]
+    reads.side_effect = errors
+
+    with pytest.raises(grpc.aio.AioRpcError) as raised:
+        await store.read_models.get_all_instances(Stock)
+
+    assert raised.value is errors[-1]
+    assert reads.await_count == 5
+    assert [call.args[0] for call in retry_sleep.await_args_list] == pytest.approx([1.2, 1.8, 2.7, 4.05])
+
+
+async def test_read_does_not_shorten_a_delay_that_exceeds_the_remaining_wait_budget(
+    store: EventStore, reads: AsyncMock, retry_sleep: AsyncMock
+) -> None:
+    last_error = _rpc_error(grpc.StatusCode.UNAVAILABLE, "6")
+    reads.side_effect = [_rpc_error(grpc.StatusCode.UNAVAILABLE, "4"), last_error]
+
+    with pytest.raises(grpc.aio.AioRpcError) as raised:
+        await store.read_models.get_all_instances(Stock)
+
+    assert raised.value is last_error
+    assert reads.await_count == 2
+    retry_sleep.assert_awaited_once_with(4.8)
+
+
+async def test_read_caps_the_jitter_when_the_server_delay_nearly_fills_the_wait_budget(
+    store: EventStore, reads: AsyncMock, retry_sleep: AsyncMock
+) -> None:
+    reads.side_effect = [
+        _rpc_error(grpc.StatusCode.UNAVAILABLE, "9"),
+        readmodels_pb2.GetAllInstancesResponse(Instances=['{"unitCount":4}']),
+    ]
+
+    assert await store.read_models.get_all_instances(Stock) == [Stock(4)]
+    retry_sleep.assert_awaited_once_with(10.0)
+
+
+async def test_read_does_not_retry_after_the_connection_closes_during_the_wait(
+    store: EventStore, connection: ChronicleConnection, reads: AsyncMock, retry_sleep: AsyncMock
+) -> None:
+    connection._channel = AsyncMock()
+    error = _rpc_error(grpc.StatusCode.UNAVAILABLE)
+    reads.side_effect = error
+
+    async def close(_delay: float) -> None:
+        await connection.close()
+
+    retry_sleep.side_effect = close
+
+    with pytest.raises(grpc.aio.AioRpcError) as raised:
+        await store.read_models.get_all_instances(Stock)
+
+    assert raised.value is error
+    reads.assert_awaited_once()
+
+
+async def test_read_cancellation_ends_the_wait_without_retrying(
+    store: EventStore, reads: AsyncMock, retry_sleep: AsyncMock
+) -> None:
+    waiting = asyncio.Event()
+    pause: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    async def block_wait(_delay: float) -> None:
+        waiting.set()
+        await pause
+
+    retry_sleep.side_effect = block_wait
+    reads.side_effect = _rpc_error(grpc.StatusCode.UNAVAILABLE)
+    read = asyncio.create_task(store.read_models.get_all_instances(Stock))
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        read.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(read, timeout=5)
+    finally:
+        if not read.done():
+            read.cancel()
+            with suppress(asyncio.CancelledError):
+                await read
+
+    assert pause.cancelled()
+    reads.assert_awaited_once()
+
+
+async def test_read_does_not_retry_a_different_grpc_status(
+    store: EventStore, reads: AsyncMock, retry_sleep: AsyncMock
+) -> None:
+    error = _rpc_error(grpc.StatusCode.PERMISSION_DENIED, "1")
+    reads.side_effect = error
+
+    with pytest.raises(grpc.aio.AioRpcError) as raised:
+        await store.read_models.get_all_instances(Stock)
+
+    assert raised.value is error
+    reads.assert_awaited_once()
+    retry_sleep.assert_not_awaited()
+
+
+@pytest.mark.parametrize("trailer", ["invalid", "-1", "1.5", "nan", "inf"])
+async def test_read_uses_backoff_for_an_invalid_retry_after(
+    store: EventStore, reads: AsyncMock, retry_sleep: AsyncMock, trailer: str
+) -> None:
+    reads.side_effect = [
+        _rpc_error(grpc.StatusCode.UNAVAILABLE, trailer),
+        readmodels_pb2.GetAllInstancesResponse(Instances=['{"unitCount":4}']),
+    ]
+
+    assert await store.read_models.get_all_instances(Stock) == [Stock(4)]
+    retry_sleep.assert_awaited_once_with(1.2)
 
 
 @pytest.mark.parametrize(
