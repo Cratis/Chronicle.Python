@@ -25,7 +25,7 @@ from and never asks the server for its types::
     )
 
 What the client registers is what the kernel reads with, so register again when the service changes (a client does on
-every connection). Descriptor sets need Chronicle 19.271.
+every connection). Descriptor sets need Chronicle 19.273.
 """
 
 from __future__ import annotations

@@ -45,7 +45,7 @@ await event_store.external_services.register(
 
 What the client registers is what the kernel reads with, so register again when the service changes (a client does on
 every connection). `with_grpc_descriptor_set(bytes)` takes the bytes and `with_grpc_reflection()` goes back to the
-default. Descriptor sets need Chronicle 19.271.
+default. Descriptor sets need Chronicle 19.273.
 
 This needs a kernel with gRPC external services; an older kernel refuses the endpoint type.
 
