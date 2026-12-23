@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
+import grpc
 import pytest
 from cratis_chronicle_contracts import (
     observation_reactors_pb2,
@@ -92,7 +93,7 @@ def signals(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> 
 
 @pytest.fixture
 def connection() -> Mock:
-    connection = Mock(spec=ChronicleConnection, lifecycle=ConnectionLifecycle())
+    connection = Mock(spec=ChronicleConnection, lifecycle=ConnectionLifecycle(), _channel=Mock())
     connection.lifecycle.mark_connected("connected")
     return connection
 
@@ -306,12 +307,22 @@ async def test_observer_handling_records_delivery_scope_and_sanitizes_failure(
     assert duration.unit == "s" and sample.count == 1 and sample.attributes == dimensions
 
 
-async def test_read_model_query_emits_a_span_and_duration(connection: Mock, signals: Signals) -> None:
-    connection.stub.return_value = Mock(
-        GetInstanceByKey=AsyncMock(return_value=readmodels_pb2.GetInstanceByKeyResponse(ReadModel='{"count":3}'))
+async def test_read_model_query_emits_one_successful_span_and_duration_after_retry(
+    connection: Mock, signals: Signals, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unavailable = grpc.aio.AioRpcError(
+        grpc.StatusCode.UNAVAILABLE, grpc.aio.Metadata(), grpc.aio.Metadata(("retry-after", "1"))
     )
+    rpc = AsyncMock(side_effect=[unavailable, readmodels_pb2.GetInstanceByKeyResponse(ReadModel='{"count":3}')])
+    connection.stub.return_value = Mock(GetInstanceByKey=rpc)
+    sleep = AsyncMock()
+    monkeypatch.setattr("cratis_chronicle._read_retry.sleep", sleep)
+    monkeypatch.setattr("cratis_chronicle._read_retry.uniform", lambda lower, _upper: lower)
+
     read_models = ReadModels(connection, "warehouse", "testing")
     assert await read_models.get_instance_by_key(ItemCount, _SOURCE_ID) == ItemCount(3)
+    assert rpc.await_count == 2
+    sleep.assert_awaited_once_with(1.0)
 
     (span,) = signals.spans.get_finished_spans()
     assert span.name == "cratis.chronicle.client.read_model.query"
@@ -326,6 +337,18 @@ async def test_read_model_query_emits_a_span_and_duration(connection: Mock, sign
     duration = signals.metrics()["cratis.chronicle.read_model.query_duration"]
     (sample,) = duration.data.data_points
     assert duration.unit == "s" and sample.count == 1 and sample.attributes == dimensions
+
+
+async def test_append_does_not_retry_unavailable(connection: Mock, event_log: EventSequence) -> None:
+    error = grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE, grpc.aio.Metadata(), grpc.aio.Metadata())
+    append = AsyncMock(side_effect=error)
+    connection.stub.return_value = Mock(Append=append)
+
+    with pytest.raises(grpc.aio.AioRpcError) as raised:
+        await event_log.append(_SOURCE_ID, ItemAdded(_PAYLOAD))
+
+    assert raised.value is error
+    append.assert_awaited_once()
 
 
 async def test_append_is_a_noop_for_telemetry_without_an_sdk(connection: Mock, event_log: EventSequence) -> None:
