@@ -20,8 +20,8 @@ await event_store.external_services.register(
 
 A gRPC service is registered like an HTTP one, with the same authorization and headers; the headers are sent as call
 metadata. A capture on it names the method to call as its route, `package.Service/Method`, and the kernel reads the
-method's types through the server's reflection, so **the server must have gRPC server reflection enabled**. See
-[gRPC services](/chronicle/external-services/#grpc-services).
+method's types through the server's reflection, so **the server must have gRPC server reflection enabled**, unless you give
+it a descriptor set. See [gRPC services](/chronicle/external-services/#grpc-services).
 
 ```python
 await event_store.external_services.register(
@@ -29,6 +29,23 @@ await event_store.external_services.register(
     lambda builder: builder.grpc("https://spectrum.example.com").with_bearer_token(token),
 )
 ```
+
+A server without reflection is described by a protobuf descriptor set instead, written with
+`protoc --descriptor_set_out=spectrum.desc --include_imports spectrum.proto`. The kernel builds the method from it and
+never asks the server for its types:
+
+```python
+await event_store.external_services.register(
+    "Spectrum",
+    lambda builder: builder.grpc("https://spectrum.example.com")
+    .with_grpc_descriptor_set_file("spectrum.desc")
+    .with_bearer_token(token),
+)
+```
+
+What the client registers is what the kernel reads with, so register again when the service changes (a client does on
+every connection). `with_grpc_descriptor_set(bytes)` takes the bytes and `with_grpc_reflection()` goes back to the
+default. Descriptor sets need Chronicle 19.271.
 
 This needs a kernel with gRPC external services; an older kernel refuses the endpoint type.
 
