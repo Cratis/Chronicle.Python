@@ -103,8 +103,11 @@ kernel refuses changes to a recorded default. Use a new generation to change it.
 An object default also changes if its class gains a field with a default, and the kernel then refuses it.
 Use Chronicle 19.270.0 or later when registering a fractional default such as `0.1` more than once.
 
-Python sends dataclass field defaults separately from the schema. It omits `None` and only runs
-`default_factory` for `list`, `dict`, `set`, `frozenset` and `tuple`, which produce empty containers.
+The Python client sends dataclass field defaults, separately from the schema, only when the application asks for it
+with `ChronicleClient(..., propose_declared_defaults=True)`. Without the setting nothing is sent: a text, list or
+object field with a default is refused when added in place, and a default the kernel has already recorded stays as
+it is. With the setting, a different default for such a field makes the registration fail. The client omits
+`None` and only runs `default_factory` for `list`, `dict`, `set`, `frozenset` and `tuple`, which produce empty containers.
 Other factories may produce different values each time and are not used for registration.
 The kernel [does not apply these proposals on first registration][first-registration];
 it [applies them to additions to a stored generation][added-default].

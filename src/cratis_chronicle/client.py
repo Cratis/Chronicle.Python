@@ -32,6 +32,9 @@ class ChronicleClient:
     ``Artifacts.discover("library")`` to import a package first.
 
     Pass ``skip_compatibility_check=True`` to connect without checking the kernel's wire contracts.
+
+    Pass ``propose_declared_defaults=True`` to send the defaults declared on event dataclasses when registering them.
+    The kernel records the default of a field added to a registered generation, and refuses a different one later.
     """
 
     def __init__(
@@ -43,6 +46,7 @@ class ChronicleClient:
         registrant: str | None = None,
         connect_timeout: float = 30.0,
         skip_compatibility_check: bool = False,
+        propose_declared_defaults: bool = False,
     ) -> None:
         options = parse_connection_string(connection) if isinstance(connection, str) else connection
         self._connection = ChronicleConnection(
@@ -51,6 +55,7 @@ class ChronicleClient:
         self._artifacts = artifacts
         self._registrant = registrant if registrant is not None else _program_name()
         self._connect_timeout = connect_timeout
+        self._propose_declared_defaults = propose_declared_defaults
         self._event_stores: dict[tuple[str, str], EventStore] = {}
         self._branch_names: dict[tuple[str, str], str] = {}
         self._lock = asyncio.Lock()
@@ -101,6 +106,7 @@ class ChronicleClient:
                     registrant=self._registrant,
                     open_scope=lambda scoped, branch: self._open_scope(name, scoped, branch),
                     branch=self._branch_names.get(key),
+                    propose_declared_defaults=self._propose_declared_defaults,
                 )
                 await store.ensure()
                 await store.register(self._artifacts if self._artifacts is not None else Artifacts.discover())

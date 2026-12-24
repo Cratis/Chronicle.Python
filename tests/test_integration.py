@@ -16,12 +16,12 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 import pytest
-from cratis_chronicle_contracts import eventtypes_pb2, eventtypes_pb2_grpc
 
 from cratis_chronicle import (
     AppendOutcome,
     Artifacts,
     ChronicleClient,
+    ChronicleCommandError,
     ConcurrencyScope,
     ConstraintBuilder,
     EventContext,
@@ -37,16 +37,12 @@ from cratis_chronicle import (
     event_source,
     event_type,
     event_type_migration,
-    parse_connection_string,
     projection,
     reactor,
     read_model,
     reducer,
     tag,
 )
-from cratis_chronicle._wire import ensure_command_succeeded
-from cratis_chronicle.connection import ChronicleConnection
-from cratis_chronicle.schemas import json_schema_text
 
 CONNECTION_STRING = os.environ.get("CHRONICLE_CONNECTION_STRING")
 pytestmark = [
@@ -449,49 +445,52 @@ async def test_older_events_receive_the_default_of_a_field_added_in_place() -> N
         currency: str = "NOK"
         rate: float = 0.1
 
+    @event_type(id="it-deposit-currency")
+    @dataclass(frozen=True)
+    class DepositWithAnotherCurrency:
+        amount: int
+        currency: str = "USD"
+        rate: float = 0.1
+
     assert CONNECTION_STRING
     store_name = f"python-it-{uuid.uuid4().hex[:12]}"
     account = str(uuid.uuid4())
-    schema = json_schema_text(DepositWithCurrency)
-    legacy_request = eventtypes_pb2.RegisterEventTypesRequest(
-        EventStore=store_name,
-        Types=[
-            eventtypes_pb2.EventTypeRegistration(
-                EventStore=store_name,
-                Type=eventtypes_pb2.EventType(Id="it-deposit-currency", Generation=1),
-                Schema=schema,
-                Generations=[eventtypes_pb2.EventTypeGenerationDefinition(Generation=1, Schema=schema)],
-            )
-        ],
-    )
+
+    async def register(event_class: type, **settings: bool) -> None:
+        async with ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([event_class]), **settings) as client:
+            await client.get_event_store(store_name)
 
     async with ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([OriginalDeposit])) as client:
         store = await client.get_event_store(store_name)
         (await store.event_log.append(account, OriginalDeposit(10))).raise_if_failed()
-        await store.event_types.register(DepositWithCurrency)
 
-        # Startup submits the same fractional default again after the kernel has stored it.
-        async with ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([DepositWithCurrency])) as restarted:
-            await restarted.get_event_store(store_name)
+    # Without the setting no default reaches the kernel, which refuses the added text field.
+    with pytest.raises(ChronicleCommandError):
+        await register(DepositWithCurrency)
 
-        # Without a local event class, a Python constructor default cannot mask missing wire data.
-        async with ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([])) as reader:
-            read_store = await reader.get_event_store(store_name)
-            (event,) = await read_store.event_log.get_for_event_source_id(account)
-            assert event.content == {"amount": 10, "currency": "NOK", "rate": 0.1}
+    # Without a local event class, a Python constructor default cannot mask missing wire data.
+    async with ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([])) as reader:
+        event_log = (await reader.get_event_store(store_name)).event_log
 
-            legacy = ChronicleConnection(parse_connection_string(CONNECTION_STRING))
-            await legacy.open()
-            try:
-                register_legacy = legacy.stub(eventtypes_pb2_grpc.EventTypesStub).RegisterEventTypes
-                ensure_command_succeeded(await register_legacy(legacy_request, timeout=10), "register event types")
-            finally:
-                await legacy.close()
+        async def recorded() -> object:
+            (event,) = await event_log.get_for_event_source_id(account)
+            return event.content
 
-            (event,) = await read_store.event_log.get_for_event_source_id(account)
-            assert event.content == {"amount": 10, "currency": "NOK", "rate": 0.1}
+        assert await recorded() == {"amount": 10}
 
-        await store.event_types.register(OriginalDeposit)
+        # The second registration submits the same defaults, one of them fractional, after the kernel stored them.
+        await register(DepositWithCurrency, propose_declared_defaults=True)
+        await register(DepositWithCurrency, propose_declared_defaults=True)
+        assert await recorded() == {"amount": 10, "currency": "NOK", "rate": 0.1}
+
+        await register(DepositWithCurrency)
+        assert await recorded() == {"amount": 10, "currency": "NOK", "rate": 0.1}
+
+        with pytest.raises(ChronicleCommandError):
+            await register(DepositWithAnotherCurrency, propose_declared_defaults=True)
+        assert await recorded() == {"amount": 10, "currency": "NOK", "rate": 0.1}
+
+    await register(OriginalDeposit)
 
 
 async def test_named_event_tags_are_read_back_in_the_event_context() -> None:

@@ -13,7 +13,7 @@ from uuid import UUID
 
 import pytest
 
-from cratis_chronicle import EventStore, concept, event_type, parse_connection_string
+from cratis_chronicle import Artifacts, ChronicleClient, EventStore, concept, event_type, parse_connection_string
 from cratis_chronicle.connection import ChronicleConnection
 from cratis_chronicle.schemas import json_schema_text
 from cratis_chronicle.serialization import serialize, to_json
@@ -86,6 +86,9 @@ class PythonOnlyDefault:
     __annotations__ = {"value": "UnavailableType"}
 
 
+_USD = {"/properties/currency": '"USD"'}
+
+
 def _computed_default() -> str:
     pytest.fail("Registration must not run application default factories")
 
@@ -105,6 +108,13 @@ class OptionalOrder:
     not_a_number: float = float("nan")
     internal: str = field(init=False, default="local")
     kind: ClassVar[str] = "order"
+
+
+def _accepting_kernel(monkeypatch: pytest.MonkeyPatch) -> tuple[ChronicleConnection, AsyncMock]:
+    connection = ChronicleConnection(parse_connection_string("chronicle://localhost:35000"))
+    register = AsyncMock(return_value=SimpleNamespace(IsAuthorized=True, ExceptionMessages=[], ValidationResults=[]))
+    monkeypatch.setattr(connection, "stub", lambda _: SimpleNamespace(RegisterEventTypes=register))
+    return connection, register
 
 
 @pytest.mark.parametrize(
@@ -151,10 +161,8 @@ class OptionalOrder:
 async def test_registering_event_types_sends_declared_defaults_separately_for_each_generation(
     monkeypatch: pytest.MonkeyPatch, event_class: type, expected: dict[str, str]
 ) -> None:
-    connection = ChronicleConnection(parse_connection_string("chronicle://localhost:35000"))
-    register = AsyncMock(return_value=SimpleNamespace(IsAuthorized=True, ExceptionMessages=[], ValidationResults=[]))
-    monkeypatch.setattr(connection, "stub", lambda _: SimpleNamespace(RegisterEventTypes=register))
-    store = EventStore(connection, "orders")
+    connection, register = _accepting_kernel(monkeypatch)
+    store = EventStore(connection, "orders", propose_declared_defaults=True)
 
     await store.event_types.register(event_class, OriginalOrder)
 
@@ -163,7 +171,7 @@ async def test_registering_event_types_sends_declared_defaults_separately_for_ea
     assert (original.Generation, original.Schema, dict(original.PropertyDefaults)) == (
         1,
         '{"type":"object","title":"OriginalOrder","properties":{"currency":{"type":"string"}}}',
-        {"/properties/currency": '"USD"'},
+        _USD,
     )
     assert (current.Generation, current.Schema, dict(current.PropertyDefaults)) == (
         2,
@@ -174,6 +182,39 @@ async def test_registering_event_types_sends_declared_defaults_separately_for_ea
     assert '"default":' not in current.Schema
     if event_class is OptionalOrder:
         assert '"note":{"type":["string","null"]}' in current.Schema
+
+
+@pytest.mark.parametrize("event_class", [PricedOrder, RoutedOrder, RestrictedOrder, OptionalOrder])
+async def test_registering_event_types_sends_no_defaults_unless_asked_to(
+    monkeypatch: pytest.MonkeyPatch, event_class: type
+) -> None:
+    connection, register = _accepting_kernel(monkeypatch)
+
+    await EventStore(connection, "orders").event_types.register(event_class, OriginalOrder)
+
+    (event,) = register.await_args.args[0].Types
+    assert [dict(generation.PropertyDefaults) for generation in event.Generations] == [{}, {}]
+    assert [generation.Schema for generation in event.Generations] == [
+        json_schema_text(OriginalOrder),
+        json_schema_text(event_class),
+    ]
+
+
+@pytest.mark.parametrize(("settings", "expected"), [({}, {}), ({"propose_declared_defaults": True}, _USD)])
+async def test_the_client_setting_decides_whether_declared_defaults_are_sent(
+    monkeypatch: pytest.MonkeyPatch, settings: dict[str, bool], expected: dict[str, str]
+) -> None:
+    connection, register = _accepting_kernel(monkeypatch)
+    client = ChronicleClient(artifacts=Artifacts.of([]), **settings)
+    monkeypatch.setattr(client, "_connection", connection)
+    monkeypatch.setattr(client, "_connected", True)
+    monkeypatch.setattr(EventStore, "ensure", AsyncMock())
+
+    store = await client.get_event_store("orders")
+    await store.event_types.register(OriginalOrder)
+
+    (event,) = register.await_args.args[0].Types
+    assert dict(event.Generations[0].PropertyDefaults) == expected
 
 
 @pytest.mark.parametrize("collection", [set, frozenset])
