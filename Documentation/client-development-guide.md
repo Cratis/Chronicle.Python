@@ -31,7 +31,7 @@ recreated by hand here; a wrong or missing contract is fixed in the Chronicle re
 repository:
 
 ```text
-cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.269.0#subdirectory=Source/Clients/Python
+cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.270.0#subdirectory=Source/Clients/Python
 ```
 
 The generated modules are not committed in Chronicle; the package's build hook (`hatch_build.py`) runs its
@@ -101,6 +101,7 @@ nullable or have a default. Numbers and booleans do not need a default. The kern
 default for a field added in place and fills it in when reading older events. Use a constant: the
 kernel refuses changes to a recorded default. Use a new generation to change it.
 An object default also changes if its class gains a field with a default, and the kernel then refuses it.
+Use Chronicle 19.270.0 or later when registering a fractional default such as `0.1` more than once.
 
 Python sends dataclass field defaults separately from the schema. It omits `None` and only runs
 `default_factory` for `list`, `dict`, `set`, `frozenset` and `tuple`, which produce empty containers.
@@ -108,8 +109,8 @@ Other factories may produce different values each time and are not used for regi
 The kernel [does not apply these proposals on first registration][first-registration];
 it [applies them to additions to a stored generation][added-default].
 
-[first-registration]: https://github.com/Cratis/Chronicle/blob/v19.269.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L23-L28
-[added-default]: https://github.com/Cratis/Chronicle/blob/v19.269.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L39-L48
+[first-registration]: https://github.com/Cratis/Chronicle/blob/v19.270.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L23-L28
+[added-default]: https://github.com/Cratis/Chronicle/blob/v19.270.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L39-L48
 
 ## Observation protocol
 

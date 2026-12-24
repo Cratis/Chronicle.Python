@@ -447,6 +447,7 @@ async def test_older_events_receive_the_default_of_a_field_added_in_place() -> N
     class DepositWithCurrency:
         amount: int
         currency: str = "NOK"
+        rate: float = 0.1
 
     assert CONNECTION_STRING
     store_name = f"python-it-{uuid.uuid4().hex[:12]}"
@@ -469,6 +470,7 @@ async def test_older_events_receive_the_default_of_a_field_added_in_place() -> N
         (await store.event_log.append(account, OriginalDeposit(10))).raise_if_failed()
         await store.event_types.register(DepositWithCurrency)
 
+        # Startup submits the same fractional default again after the kernel has stored it.
         async with ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([DepositWithCurrency])) as restarted:
             await restarted.get_event_store(store_name)
 
@@ -476,7 +478,7 @@ async def test_older_events_receive_the_default_of_a_field_added_in_place() -> N
         async with ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([])) as reader:
             read_store = await reader.get_event_store(store_name)
             (event,) = await read_store.event_log.get_for_event_source_id(account)
-            assert event.content == {"amount": 10, "currency": "NOK"}
+            assert event.content == {"amount": 10, "currency": "NOK", "rate": 0.1}
 
             legacy = ChronicleConnection(parse_connection_string(CONNECTION_STRING))
             await legacy.open()
@@ -487,7 +489,7 @@ async def test_older_events_receive_the_default_of_a_field_added_in_place() -> N
                 await legacy.close()
 
             (event,) = await read_store.event_log.get_for_event_source_id(account)
-            assert event.content == {"amount": 10, "currency": "NOK"}
+            assert event.content == {"amount": 10, "currency": "NOK", "rate": 0.1}
 
         await store.event_types.register(OriginalDeposit)
 
