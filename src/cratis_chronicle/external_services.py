@@ -14,11 +14,24 @@ A gRPC service is configured like an HTTP one (URL, authorization, headers sent 
 names the method to call as its route, ``package.Service/Method``, and the kernel reads the method's types through
 the server's reflection, so the server must have gRPC server reflection enabled. Registering a gRPC service needs a
 kernel with gRPC external services.
+
+A server without reflection is described by a protobuf descriptor set instead, which the kernel builds the method
+from and never asks the server for its types::
+
+    # protoc --descriptor_set_out=spectrum.desc --include_imports spectrum.proto
+    await event_store.external_services.register(
+        "Spectrum",
+        lambda builder: builder.grpc("https://spectrum.example.com").with_grpc_descriptor_set_file("spectrum.desc"),
+    )
+
+What the client registers is what the kernel reads with, so register again when the service changes (a client does on
+every connection). Descriptor sets need Chronicle 19.273.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import cast
 
 from cratis_chronicle_contracts import externalservices_pb2 as contracts
@@ -50,6 +63,7 @@ class ExternalServiceBuilder:
         self._database = ""
         self._username = ""
         self._password = ""
+        self._grpc_descriptor_set: bytes | None = None
 
     def http(self, url: str) -> ExternalServiceBuilder:
         """An HTTP endpoint."""
@@ -58,9 +72,35 @@ class ExternalServiceBuilder:
         return self
 
     def grpc(self, url: str) -> ExternalServiceBuilder:
-        """A gRPC endpoint a capture can call a method on; the server must have gRPC server reflection enabled."""
+        """A gRPC endpoint a capture can call a method on.
+
+        The kernel asks the server's reflection for the method's types unless :meth:`with_grpc_descriptor_set`
+        describes them.
+        """
         self._type = _GRPC
         self._url = url
+        return self
+
+    def with_grpc_descriptor_set(self, descriptor_set: bytes) -> ExternalServiceBuilder:
+        """Describe the messages of a gRPC endpoint with a protobuf descriptor set, so the server needs no reflection.
+
+        ``descriptor_set`` is a serialized ``google.protobuf.FileDescriptorSet`` of the service and every file it
+        imports, as ``protoc --descriptor_set_out=spectrum.desc --include_imports spectrum.proto`` writes it. It is a
+        snapshot of the ``.proto`` the client has: what is registered is what the kernel reads with. Building fails for
+        an endpoint that is not gRPC, and a descriptor set cannot be empty.
+        """
+        if not descriptor_set:
+            raise ValueError("a gRPC descriptor set cannot be empty")
+        self._grpc_descriptor_set = bytes(descriptor_set)
+        return self
+
+    def with_grpc_descriptor_set_file(self, path: str | Path) -> ExternalServiceBuilder:
+        """:meth:`with_grpc_descriptor_set` with the set read from a file, now, so a missing file fails here."""
+        return self.with_grpc_descriptor_set(Path(path).read_bytes())
+
+    def with_grpc_reflection(self) -> ExternalServiceBuilder:
+        """Have the kernel ask the gRPC server for its messages through reflection. That is the default."""
+        self._grpc_descriptor_set = None
         return self
 
     def with_basic_auth(self, username: str, password: str) -> ExternalServiceBuilder:
@@ -118,11 +158,18 @@ class ExternalServiceBuilder:
         return self
 
     def _contract(self, name: str) -> contracts.ExternalServiceDefinition:
+        if self._grpc_descriptor_set is not None and self._type != _GRPC:
+            raise ValueError(f"the external service '{name}' has a gRPC descriptor set, but it is not a gRPC endpoint")
         if self._type in (contracts.Http, _GRPC):
             endpoint = contracts.ExternalServiceEndpoint(
                 Type=cast(contracts.ExternalServiceEndpointType, self._type),
                 Http=contracts.HttpEndpointConfiguration(
                     Url=self._url, Authorization=self._authorization, Headers=self._headers
+                ),
+                Schema=(
+                    contracts.GrpcSchema(Source=contracts.Descriptor, FileDescriptorSet=self._grpc_descriptor_set)
+                    if self._grpc_descriptor_set is not None
+                    else None
                 ),
             )
         else:

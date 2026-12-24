@@ -2,6 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 """An external service is one endpoint - HTTP, gRPC or a database - registered under its name."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -113,3 +114,62 @@ async def test_register_raises_when_the_kernel_refuses() -> None:
 
     with pytest.raises(ChronicleCommandError):
         await services.register("Spectrum", lambda builder: builder.grpc("https://spectrum.example.com"))
+
+
+def test_a_grpc_endpoint_without_a_descriptor_set_sends_no_schema_so_the_kernel_uses_reflection() -> None:
+    endpoint = ExternalServiceBuilder().grpc("https://spectrum.example.com")._contract("spectrum").Endpoint
+
+    assert not endpoint.HasField("Schema")
+
+
+def test_a_grpc_endpoint_with_a_descriptor_set_sends_it_as_the_schema() -> None:
+    endpoint = (
+        ExternalServiceBuilder()
+        .grpc("https://spectrum.example.com")
+        .with_grpc_descriptor_set(b"\x0a\x14\x1e")
+        ._contract("spectrum")
+        .Endpoint
+    )
+
+    assert endpoint.Schema.Source == contracts.Descriptor
+    assert endpoint.Schema.FileDescriptorSet == b"\x0a\x14\x1e"
+
+
+def test_going_back_to_reflection_drops_the_descriptor_set() -> None:
+    endpoint = (
+        ExternalServiceBuilder()
+        .grpc("https://spectrum.example.com")
+        .with_grpc_descriptor_set(b"\x01")
+        .with_grpc_reflection()
+        ._contract("spectrum")
+        .Endpoint
+    )
+
+    assert not endpoint.HasField("Schema")
+
+
+def test_a_descriptor_set_is_read_from_a_file(tmp_path: Path) -> None:
+    path = tmp_path / "spectrum.desc"
+    path.write_bytes(b"\x07\x08\x09")
+
+    endpoint = (
+        ExternalServiceBuilder()
+        .grpc("https://spectrum.example.com")
+        .with_grpc_descriptor_set_file(path)
+        ._contract("s")
+        .Endpoint
+    )
+
+    assert endpoint.Schema.FileDescriptorSet == b"\x07\x08\x09"
+
+
+def test_an_empty_descriptor_set_is_refused() -> None:
+    with pytest.raises(ValueError):
+        ExternalServiceBuilder().grpc("https://spectrum.example.com").with_grpc_descriptor_set(b"")
+
+
+def test_a_descriptor_set_on_an_endpoint_that_is_not_grpc_is_refused_naming_the_service() -> None:
+    builder = ExternalServiceBuilder().http("https://api.example.com").with_grpc_descriptor_set(b"\x01")
+
+    with pytest.raises(ValueError, match="'api'"):
+        builder._contract("api")
