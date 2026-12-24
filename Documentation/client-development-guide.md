@@ -31,7 +31,7 @@ recreated by hand here; a wrong or missing contract is fixed in the Chronicle re
 repository:
 
 ```text
-cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.261.1#subdirectory=Source/Clients/Python
+cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.273.0#subdirectory=Source/Clients/Python
 ```
 
 The generated modules are not committed in Chronicle; the package's build hook (`hatch_build.py`) runs its
@@ -93,6 +93,30 @@ The core Chronicle repository owns the value contract; the other clients are evi
 - A sequence number of `2**64 - 1` means "unavailable"; sent as a concurrency scope's sequence number it disables the
   check.
 - Event type id filters are one comma-joined string, not a repeated field.
+
+## Adding a field to a registered event generation
+
+From Chronicle 19.268.0, a text, list or object field added to a registered generation must be
+nullable or have a default. Numbers and booleans do not need a default. The kernel records the
+default for a field added in place and fills it in when reading older events. Use a constant: the
+kernel refuses changes to a recorded default. Use a new generation to change it.
+An object default also changes if its class gains a field with a default, and the kernel then refuses it.
+Use Chronicle 19.270.0 or later when registering a fractional default such as `0.1` more than once.
+Keep a `Decimal` default within the precision of a double (15 significant digits). A kernel that stores its data in
+MongoDB keeps the default as a double, so it refuses a longer one the next time the application registers it.
+
+The Python client sends dataclass field defaults, separately from the schema, only when the application asks for it
+with `ChronicleClient(..., propose_declared_defaults=True)`. Without the setting nothing is sent: a text, list or
+object field with a default is refused when added in place, and a default the kernel has already recorded stays as
+it is. With the setting, a different default for such a field makes the registration fail. The client omits
+`None` and only runs `default_factory` for `list`, `dict`, `set`, `frozenset` and `tuple`, which produce empty containers.
+Other factories may produce different values each time and are not used for registration.
+A default that has no JSON form, such as `nan` or an arbitrary Python object, is not sent either.
+The kernel [does not apply these proposals on first registration][first-registration];
+it [applies them to additions to a stored generation][added-default].
+
+[first-registration]: https://github.com/Cratis/Chronicle/blob/v19.273.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L23-L28
+[added-default]: https://github.com/Cratis/Chronicle/blob/v19.273.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L39-L48
 
 ## Observation protocol
 

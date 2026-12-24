@@ -105,6 +105,21 @@ schema cannot be retrieved, the client logs a warning and tries to connect witho
 `skip_compatibility_check=True` to `ChronicleClient` only if you know the versions work together and want to bypass
 both checks.
 
+### Adding a field to an event type
+
+The kernel refuses a text, list or object field added to an event generation it already knows, unless the field is
+nullable or has a default the client sends. Pass `propose_declared_defaults=True` to send the defaults declared on your
+event dataclasses:
+
+```python
+async with ChronicleClient("chronicle://localhost:35000", propose_declared_defaults=True) as client:
+    store = await client.get_event_store("library")
+```
+
+The kernel records the default of the added field and fills it in when older events are read. A recorded default is
+permanent: registering the same generation with a different default raises `ChronicleCommandError`. Use a new generation
+to change it. The setting is off by default, and then no defaults are sent. It needs Chronicle 19.270.0 or later.
+
 ### Static event tags
 
 Use `@tag` to label every occurrence of an event type without repeating the label at each append. Pass `tags=`

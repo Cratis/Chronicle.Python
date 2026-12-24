@@ -14,17 +14,23 @@ from .connection import ChronicleConnection
 from .errors import InvalidArtifactError
 from .events import EventType, event_type_of
 from .migrations import _Migration, _migration_json, _migration_of
-from .schemas import json_schema_text
+from .schemas import _event_schema, json_schema_text
 
 __all__ = ["EventTypes"]
 
 
 class EventTypes:
-    """The event types known to an event store, and their registration with the kernel."""
+    """The event types known to an event store, and their registration with the kernel.
 
-    def __init__(self, connection: ChronicleConnection, event_store: str) -> None:
+    ``propose_declared_defaults`` sends the defaults declared on event dataclasses with every registration.
+    """
+
+    def __init__(
+        self, connection: ChronicleConnection, event_store: str, *, propose_declared_defaults: bool = False
+    ) -> None:
         self._connection = connection
         self._event_store = event_store
+        self._propose_declared_defaults = propose_declared_defaults
         self._by_id: dict[str, type] = {}
         self._fallback_by_id: dict[str, type] = {}
 
@@ -60,15 +66,20 @@ class EventTypes:
         for event_id, entries in by_id.items():
             entries.sort(key=lambda entry: entry[0].generation)
             latest, latest_class = entries[-1]
+            generations = []
+            for descriptor, cls in entries:
+                schema, defaults = (
+                    _event_schema(cls) if self._propose_declared_defaults else (json_schema_text(cls), {})
+                )
+                generations.append(
+                    eventtypes_pb2.EventTypeGenerationDefinition(
+                        Generation=descriptor.generation, Schema=schema, PropertyDefaults=defaults
+                    )
+                )
             registration = eventtypes_pb2.EventTypeRegistration(
                 Type=eventtypes_pb2.EventType(Id=latest.id, Generation=latest.generation, Tombstone=latest.tombstone),
-                Schema=json_schema_text(latest_class),
-                Generations=[
-                    eventtypes_pb2.EventTypeGenerationDefinition(
-                        Generation=descriptor.generation, Schema=json_schema_text(cls)
-                    )
-                    for descriptor, cls in entries
-                ],
+                Schema=generations[-1].Schema,
+                Generations=generations,
                 EventStore=self._event_store,
             )
             _add_migrations(registration, migrations_by_id.get(event_id, ()))

@@ -55,13 +55,14 @@ class EventStore:
         registrant: str = "",
         open_scope: ScopeOpener | None = None,
         branch: str | None = None,
+        propose_declared_defaults: bool = False,
     ) -> None:
         self.name = name
         self.namespace = namespace
         self.branch = branch
         self._connection = connection
         self.branches = Branches(connection, name, namespace, open_scope)
-        self.event_types = EventTypes(connection, name)
+        self.event_types = EventTypes(connection, name, propose_declared_defaults=propose_declared_defaults)
         self.event_sources = EventSources(connection, name)
         self.read_models = ReadModels(connection, name, namespace, event_types=self.event_types)
         self.reactors = Reactors(connection, self.event_types, name, namespace)
