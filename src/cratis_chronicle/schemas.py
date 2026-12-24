@@ -58,8 +58,9 @@ def _schema_for(
         entries = get_args(hint)
         return {
             "type": "object",
-            # Dictionary values do not have addressable defaults.
-            "additionalProperties": _schema_for(entries[1], visiting) if len(entries) == 2 else {},
+            "additionalProperties": _schema_for(entries[1], visiting, defaults, f"{path}/additionalProperties")
+            if len(entries) == 2
+            else {},
         }
     if hint is Any or not isinstance(hint, type):
         return {}
@@ -122,7 +123,7 @@ def _collect_defaults(fields: list[dataclasses.Field[Any]], path: str, defaults:
             continue
         try:
             encoded = _default_to_json(value)
-        except Exception:
+        except (TypeError, ValueError, NameError):
             # A Python-only default must not block registration of an existing schema.
             continue
         if encoded != "null":

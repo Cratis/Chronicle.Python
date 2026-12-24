@@ -465,7 +465,7 @@ async def test_older_events_receive_the_default_of_a_field_added_in_place() -> N
         (await store.event_log.append(account, OriginalDeposit(10))).raise_if_failed()
 
     # Without the setting no default reaches the kernel, which refuses the added text field.
-    with pytest.raises(ChronicleCommandError):
+    with pytest.raises(ChronicleCommandError, match="requires a default"):
         await register(DepositWithCurrency)
 
     # Without a local event class, a Python constructor default cannot mask missing wire data.
@@ -486,7 +486,7 @@ async def test_older_events_receive_the_default_of_a_field_added_in_place() -> N
         await register(DepositWithCurrency)
         assert await recorded() == {"amount": 10, "currency": "NOK", "rate": 0.1}
 
-        with pytest.raises(ChronicleCommandError):
+        with pytest.raises(ChronicleCommandError, match="differs from the already registered schema"):
             await register(DepositWithAnotherCurrency, propose_declared_defaults=True)
         assert await recorded() == {"amount": 10, "currency": "NOK", "rate": 0.1}
 

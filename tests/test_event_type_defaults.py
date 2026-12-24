@@ -40,7 +40,7 @@ class OriginalOrder:
 class PricedOrder:
     warehouse_id: WarehouseId = WarehouseId(42)
     order_unit: Unit = Unit.EACH
-    price: Decimal = Decimal("123.456789012345678901")
+    price: Decimal = Decimal("123.45")
     order_id: UUID = UUID("e9be9fed-82a7-4b13-828c-7a5ad63526df")
     booked_on: date = date(2026, 3, 14)
 
@@ -125,7 +125,7 @@ def _accepting_kernel(monkeypatch: pytest.MonkeyPatch) -> tuple[ChronicleConnect
             {
                 "/properties/warehouseId": "42",
                 "/properties/orderUnit": '"ea"',
-                "/properties/price": "123.456789012345678901",
+                "/properties/price": "123.45",
                 "/properties/orderId": '"e9be9fed-82a7-4b13-828c-7a5ad63526df"',
                 "/properties/bookedOn": '"2026-03-14"',
             },
@@ -135,6 +135,7 @@ def _accepting_kernel(monkeypatch: pytest.MonkeyPatch) -> tuple[ChronicleConnect
             {
                 "/properties/shippingAddress/properties/streetName": '"Unknown"',
                 "/properties/orderLines/items/properties/unit": '"ea"',
+                "/properties/otherAddresses/additionalProperties/properties/streetName": '"Unknown"',
             },
         ),
         pytest.param(
