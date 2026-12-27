@@ -126,7 +126,7 @@ class BranchesNotSupportedError(ChronicleError):
 
 def is_valid_rehearsal_name(value: str | None) -> bool:
     """Whether ``value`` is a valid rehearsal name."""
-    if not value or _REHEARSAL_NAME.match(value) is None:
+    if not value or _REHEARSAL_NAME.fullmatch(value) is None:
         return False
     return all(value.casefold() != reserved.casefold() for reserved in RESERVED_REHEARSAL_NAMES)
 
