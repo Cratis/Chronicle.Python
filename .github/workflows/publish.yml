@@ -1,0 +1,63 @@
+# Copyright (c) Cratis. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+# Cuts the GitHub release for a merged pull request, versioned from its major/minor/patch label and with its
+# description as the release notes. Nothing is published to PyPI: applications install the client from GitHub
+# at a release tag, and hatch-vcs gives the package that tag's version.
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release'
+        required: true
+        default: '0.0.0'
+        type: string
+      release-notes:
+        description: 'Release notes'
+        required: true
+        default: 'No release notes'
+        type: string
+  # A push to main always runs with a write-capable token; the release action finds the merged pull request
+  # and its label from the commit.
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+# Never cancel a release in flight. Keep up to 100 pending runs in FIFO order (Cratis/Workflows#162);
+# GitHub rejects cancel-in-progress together with queue: max.
+concurrency:
+  group: publish-${{ github.repository }}
+  queue: max
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      publish: ${{ steps.release.outputs.should-publish }}
+
+    steps:
+      - name: Release
+        id: release
+        uses: Cratis/release-action@5fe92417caa94c224161072db5fe75cc61d2087c # v1
+        with:
+          version: ${{ github.event.inputs.version }}
+          release-notes: ${{ github.event.inputs.release-notes }}
+
+      - name: Reject unintended non-publication
+        env:
+          REASON: ${{ steps.release.outputs.reason }}
+        run: |
+          case "$REASON" in
+            no-label|error|'') printf 'Release decision failed: %s\n' "$REASON" >&2; exit 1 ;;
+          esac
