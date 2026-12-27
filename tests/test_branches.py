@@ -74,7 +74,9 @@ def test_a_rehearsal_name_starts_with_a_letter_and_holds_letters_digits_and_dash
     assert is_valid_rehearsal_name(name)
 
 
-@pytest.mark.parametrize("name", ["", "2nd", "-staging", "stag ing", "stag~ing", "A" * 33, "production", "MAIN"])
+@pytest.mark.parametrize(
+    "name", ["", "2nd", "-staging", "stag ing", "stag~ing", "A" * 33, "production", "MAIN", "Staging\n", "Production\n"]
+)
 def test_a_rehearsal_name_is_refused_when_malformed_or_reserved(name: str) -> None:
     assert not is_valid_rehearsal_name(name)
 
