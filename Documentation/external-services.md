@@ -64,7 +64,9 @@ await event_store.external_services.register(
     lambda builder: (
         builder.http("https://api.example.com")
         .allow_writes()
-        .http_upsert("PutCustomer", "PUT", "/customers/{key}", lambda operation: operation.with_header("X-Mode", "full"))
+        .http_upsert(
+            "PutCustomer", "PUT", "/customers/{key}", lambda operation: operation.with_header("X-Mode", "full")
+        )
         .http_remove("DeleteCustomer", "DELETE", "/customers/{key}")
         .http_read("GetCustomer", "GET", "/customers/{key}", lambda operation: operation.without_body())
     ),

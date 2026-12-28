@@ -60,7 +60,9 @@ so a service that honors them does not apply a write twice. With `DISALLOWED` th
 projections and reducers alike, and the kernel refuses a replay request for it:
 
 ```python
-@external_service_sink("CustomersApi", upsert="PutCustomer", read="GetCustomer", replay=ExternalServiceReplay.DISALLOWED)
+@external_service_sink(
+    "CustomersApi", upsert="PutCustomer", read="GetCustomer", replay=ExternalServiceReplay.DISALLOWED
+)
 @read_model
 @dataclass
 class Customer:
