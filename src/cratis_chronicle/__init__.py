@@ -81,7 +81,13 @@ from .event_sources import (
 )
 from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
-from .external_services import ExternalServiceBuilder
+from .external_services import (
+    ExternalServiceBuilder,
+    ExternalServiceReplay,
+    ExternalServiceSink,
+    HttpOperationBuilder,
+    external_service_sink,
+)
 from .http_transport import HttpResponse, StreamFormTransport, TokenTransport
 from .migrations import MigrationBuilder, ValueMapBuilder, event_type_migration, registered_migrations
 from .model_bound import (
@@ -182,6 +188,9 @@ __all__ = [
     "ConnectionStringError",
     "ConstraintBuilder",
     "ExternalServiceBuilder",
+    "ExternalServiceReplay",
+    "ExternalServiceSink",
+    "HttpOperationBuilder",
     "ConstraintViolation",
     "EventContext",
     "EventGenerationDelivery",
@@ -247,6 +256,7 @@ __all__ = [
     "event_source",
     "event_type",
     "event_type_migration",
+    "external_service_sink",
     "from_event",
     "identity",
     "increment",

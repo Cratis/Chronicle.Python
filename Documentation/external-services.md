@@ -1,6 +1,6 @@
 ---
 title: External services
-description: Register named HTTP, gRPC and database endpoints with Chronicle from Python, so the kernel can reach systems outside Chronicle, such as an API a capture polls.
+description: Register named HTTP, gRPC and database endpoints with Chronicle from Python, so the kernel can reach systems outside Chronicle, such as an API a capture polls or a service that stores a read model.
 ---
 
 An external service is a named endpoint the Chronicle kernel connects to for you. See
@@ -50,6 +50,54 @@ every connection). `with_grpc_descriptor_set(bytes)` takes the bytes and `with_g
 default. Descriptor sets need Chronicle 19.273.
 
 This needs a kernel with gRPC external services; an older kernel refuses the endpoint type.
+
+## Write operations
+
+An HTTP or gRPC service can also be the storage of a read model. Declare its named operations on the service, with
+separate shapes for HTTP and gRPC, and call `allow_writes()`: writes are refused unless the service allows them. The
+roles are upsert, remove and read. The operations are only declared here; a read model names them with
+[`@external_service_sink`](external-service-sinks.md).
+
+```python
+await event_store.external_services.register(
+    "CustomersApi",
+    lambda builder: (
+        builder.http("https://api.example.com")
+        .allow_writes()
+        .http_upsert(
+            "PutCustomer", "PUT", "/customers/{key}", lambda operation: operation.with_header("X-Mode", "full")
+        )
+        .http_remove("DeleteCustomer", "DELETE", "/customers/{key}")
+        .http_read("GetCustomer", "GET", "/customers/{key}", lambda operation: operation.without_body())
+    ),
+)
+```
+
+An HTTP operation takes a name, a verb (`GET`, `PUT`, `POST`, `PATCH` or `DELETE`) and a route relative to the service's
+address, with `{key}` where the key of the instance goes. The optional function adds headers with `with_header` and
+drops the request body with `without_body()`; otherwise the read model is the body.
+
+```python
+await event_store.external_services.register(
+    "Ledger",
+    lambda builder: (
+        builder.grpc("https://ledger.example.com")
+        .allow_writes()
+        .grpc_upsert("PutAccount", "ledger.Accounts/Put", "account_id", "account")
+        .grpc_remove("CloseAccount", "ledger.Accounts/Close", "account_id")
+        .grpc_read("GetAccount", "ledger.Accounts/Get", "account_id")
+    ),
+)
+```
+
+A gRPC operation names a unary method, `package.Service/Method`, and the request field the key goes in. `grpc_upsert`
+takes the field the read model goes in as a last argument; leave it out and the read model is the request message.
+
+The client refuses an invalid declaration when the service is built, with a `ValueError`: an HTTP verb that is not one of
+those above, a route without `{key}` or that is not relative, a gRPC method that is not `package.Service/Method`, a gRPC
+operation without a key field, a duplicate operation name, HTTP operations on a gRPC service (or the reverse), and
+`allow_writes()` on a database service. The kernel validates the same rules again on registration. Writing needs a kernel
+with external service sinks.
 
 ## Authorization
 

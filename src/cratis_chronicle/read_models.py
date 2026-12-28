@@ -30,6 +30,7 @@ from .errors import ChronicleConnectionError, InvalidArtifactError
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
 from .events import AppendedEvent
+from .external_services import EXTERNAL_SERVICE_SINK, ExternalServiceReplay, external_service_sink_of
 from .schemas import json_schema_text
 from .serialization import from_json, from_wire, load_json
 
@@ -147,6 +148,38 @@ def read_model_descriptor_of(cls: type) -> ReadModelDescriptor:
     return descriptor if descriptor is not None else ReadModelDescriptor(cls.__name__, cls.__name__, cls.__name__)
 
 
+def _sink_definition(cls: type, descriptor: ReadModelDescriptor, sink_type: str) -> readmodels_pb2.SinkDefinition:
+    external = external_service_sink_of(cls)
+    if external is not None:
+        if descriptor.passive:
+            raise InvalidArtifactError(
+                f"Passive read model '{descriptor.id}' has no storage, so it cannot be stored in the external service "
+                f"'{external.service}'"
+            )
+        if sink_type != MONGODB_SINK:
+            raise InvalidArtifactError(
+                f"Read model '{descriptor.id}' is stored in the external service '{external.service}', "
+                f"so it cannot also use the '{sink_type}' sink"
+            )
+        return readmodels_pb2.SinkDefinition(
+            ConfigurationId=bcl_pb2.Guid(lo=1, hi=0),
+            TypeId=EXTERNAL_SERVICE_SINK,
+            ExternalService=readmodels_pb2.ExternalServiceSinkConfiguration(
+                Service=external.service,
+                Upsert=external.upsert,
+                Remove=external.remove,
+                Read=external.read,
+                Replay=readmodels_pb2.ExternalServiceReplay.Value(
+                    "Disallowed" if external.replay == ExternalServiceReplay.DISALLOWED else "Allowed"
+                ),
+            ),
+        )
+    if descriptor.passive:
+        return readmodels_pb2.SinkDefinition(TypeId=NO_SINK)
+    # A non-empty configuration id makes protobuf-net on the kernel see a Guid rather than none.
+    return readmodels_pb2.SinkDefinition(ConfigurationId=bcl_pb2.Guid(lo=1, hi=0), TypeId=sink_type)
+
+
 def _non_passive_model_id(cls: type, operation: str) -> str:
     descriptor = read_model_descriptor_of(cls)
     if descriptor.passive:
@@ -212,12 +245,7 @@ class ReadModels:
     ) -> None:
         """Register a read model class, with its JSON schema, with the kernel."""
         descriptor = read_model_descriptor_of(cls)
-        # A non-empty configuration id makes protobuf-net on the kernel see a Guid rather than none.
-        sink = (
-            readmodels_pb2.SinkDefinition(TypeId=NO_SINK)
-            if descriptor.passive
-            else readmodels_pb2.SinkDefinition(ConfigurationId=bcl_pb2.Guid(lo=1, hi=0), TypeId=sink_type)
-        )
+        sink = _sink_definition(cls, descriptor, sink_type)
         definition = readmodels_pb2.ReadModelDefinition(
             Type=readmodels_pb2.ReadModelType(Identifier=descriptor.id),
             ContainerName=descriptor.container_name,
