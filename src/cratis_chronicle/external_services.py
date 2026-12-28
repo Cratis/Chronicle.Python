@@ -26,13 +26,32 @@ from and never asks the server for its types::
 
 What the client registers is what the kernel reads with, so register again when the service changes (a client does on
 every connection). Descriptor sets need Chronicle 19.273.
+
+A service can also be written to: the external service is then the storage of a read model, and nothing is materialized
+in Chronicle. Declare the named operations on the service, with HTTP and gRPC shapes of their own::
+
+    await event_store.external_services.register(
+        "CustomersApi",
+        lambda builder: (
+            builder.http("https://api.example.com")
+            .allow_writes()
+            .http_upsert("PutCustomer", "PUT", "/customers/{key}")
+            .http_remove("DeleteCustomer", "DELETE", "/customers/{key}")
+            .http_read("GetCustomer", "GET", "/customers/{key}", lambda operation: operation.without_body())
+        ),
+    )
+
+and name them on the read model with :func:`external_service_sink`. Writes need a kernel with external service sinks.
 """
 
 from __future__ import annotations
 
+import enum
+import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
 from cratis_chronicle_contracts import externalservices_pb2 as contracts
 from cratis_chronicle_contracts import externalservices_pb2_grpc
@@ -40,11 +59,99 @@ from cratis_chronicle_contracts import externalservices_pb2_grpc
 from ._wire import ensure_command_succeeded
 from .connection import ChronicleConnection
 
-__all__ = ["ExternalServiceBuilder", "ExternalServices"]
+__all__ = [
+    "ExternalServiceBuilder",
+    "ExternalServiceReplay",
+    "ExternalServiceSink",
+    "ExternalServices",
+    "HttpOperationBuilder",
+    "external_service_sink",
+    "external_service_sink_of",
+]
+
+C = TypeVar("C", bound=type)
+_SINK_ATTRIBUTE = "__chronicle_external_service_sink__"
+_KEY_PLACEHOLDER = "{key}"
+_HTTP_METHODS = frozenset({"GET", "PUT", "POST", "PATCH", "DELETE"})
+_GRPC_METHOD = re.compile(r"^[^/\s]+/[^/\s]+$")
+EXTERNAL_SERVICE_SINK = "ExternalService"
 
 # The contracts this client installs may predate the gRPC endpoint type. Protobuf keeps an enum number it does not name,
 # so the type is spelled by its number, which is what ``externalservices_pb2.Grpc`` is in newer contracts.
 _GRPC = 3
+
+
+class ExternalServiceReplay(enum.Enum):
+    """Whether the state of a read model stored in an external service can be replayed."""
+
+    ALLOWED = "Allowed"
+    """Replay re-sends the writes with the same idempotency keys."""
+
+    DISALLOWED = "Disallowed"
+    """The observer is not replayable: nothing is re-sent."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalServiceSink:
+    """Stores a read model in a registered external service, by the names of the operations to use."""
+
+    service: str
+    upsert: str
+    read: str
+    remove: str = ""
+    replay: ExternalServiceReplay = ExternalServiceReplay.ALLOWED
+
+
+def external_service_sink(
+    service: str,
+    *,
+    upsert: str,
+    read: str,
+    remove: str = "",
+    replay: ExternalServiceReplay = ExternalServiceReplay.ALLOWED,
+) -> Callable[[C], C]:
+    """Store a read model, projected or reduced, in the external service ``service`` instead of in Chronicle.
+
+    The external service is the storage: nothing is materialized in Chronicle and the read model is in the shape the
+    service expects. ``upsert``, ``read`` and ``remove`` name operations declared when the service is registered (see
+    :class:`ExternalServiceBuilder`) and the service must allow writes. ``read`` is required, because the previous state
+    is read back from the service; without ``remove`` a removal is refused. With
+    ``replay=ExternalServiceReplay.DISALLOWED`` the observer is not replayable. A passive read model has no storage,
+    so it cannot have this sink.
+    """
+    for argument, value in (("service", service), ("upsert", upsert), ("read", read)):
+        if not value or not value.strip():
+            raise ValueError(f"an external service sink needs a {argument}")
+    sink = ExternalServiceSink(service, upsert, read, remove, replay)
+
+    def decorate(target: C) -> C:
+        setattr(target, _SINK_ATTRIBUTE, sink)
+        return target
+
+    return decorate
+
+
+def external_service_sink_of(cls: type) -> ExternalServiceSink | None:
+    """The :class:`ExternalServiceSink` of a read model class, or ``None`` when it is stored in Chronicle."""
+    return cls.__dict__.get(_SINK_ATTRIBUTE)
+
+
+class HttpOperationBuilder:
+    """Configures one HTTP operation of an external service."""
+
+    def __init__(self) -> None:
+        self._headers: dict[str, str] = {}
+        self._empty_body = False
+
+    def with_header(self, key: str, value: str) -> HttpOperationBuilder:
+        """A header sent with this operation's request."""
+        self._headers[key] = value
+        return self
+
+    def without_body(self) -> HttpOperationBuilder:
+        """Send no request body, for an operation that does not take the read model as its body."""
+        self._empty_body = True
+        return self
 
 
 class ExternalServiceBuilder:
@@ -64,6 +171,10 @@ class ExternalServiceBuilder:
         self._username = ""
         self._password = ""
         self._grpc_descriptor_set: bytes | None = None
+        self._allow_writes = False
+        self._operations: dict[str, contracts.ExternalServiceOperation] = {}
+        self._http_operations: set[str] = set()
+        self._grpc_operations: set[str] = set()
 
     def http(self, url: str) -> ExternalServiceBuilder:
         """An HTTP endpoint."""
@@ -146,6 +257,125 @@ class ExternalServiceBuilder:
         self._options[key] = value
         return self
 
+    def allow_writes(self) -> ExternalServiceBuilder:
+        """Let read models be written to this HTTP or gRPC service; without this, writes are refused."""
+        self._allow_writes = True
+        return self
+
+    def http_upsert(
+        self, name: str, method: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """An HTTP operation that creates or replaces an instance. The ``route`` has ``{key}`` where the key goes."""
+        return self._http_operation(name, contracts.Upsert, method, route, configure)
+
+    def http_remove(
+        self, name: str, method: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """An HTTP operation that removes an instance. Without one, removals are refused."""
+        return self._http_operation(name, contracts.Remove, method, route, configure)
+
+    def http_read(
+        self, name: str, method: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """An HTTP operation that reads an instance back, so the previous state comes from the service."""
+        return self._http_operation(name, contracts.Read, method, route, configure)
+
+    def grpc_upsert(self, name: str, method: str, key_field: str, body_field: str = "") -> ExternalServiceBuilder:
+        """A unary gRPC method, ``package.Service/Method``, that creates or replaces an instance.
+
+        The key goes in the request field ``key_field``; the read model is in ``body_field``, or is the request message
+        itself when that is empty.
+        """
+        return self._grpc_operation(name, contracts.Upsert, method, key_field, body_field)
+
+    def grpc_remove(self, name: str, method: str, key_field: str) -> ExternalServiceBuilder:
+        """A unary gRPC method that removes the instance whose key is in the request field ``key_field``."""
+        return self._grpc_operation(name, contracts.Remove, method, key_field, "")
+
+    def grpc_read(self, name: str, method: str, key_field: str) -> ExternalServiceBuilder:
+        """A unary gRPC method that reads back the instance whose key is in the request field ``key_field``."""
+        return self._grpc_operation(name, contracts.Read, method, key_field, "")
+
+    def _http_operation(
+        self,
+        name: str,
+        role: int,
+        method: str,
+        route: str,
+        configure: Callable[[HttpOperationBuilder], object] | None,
+    ) -> ExternalServiceBuilder:
+        self._ensure_new_operation(name)
+        verb = (method or "").strip().upper()
+        if verb not in _HTTP_METHODS:
+            raise ValueError(f"the method of operation '{name}' must be an HTTP verb, not '{method}'")
+        operation = HttpOperationBuilder()
+        if configure is not None:
+            configure(operation)
+        self._operations[name] = contracts.ExternalServiceOperation(
+            Role=cast(contracts.ExternalServiceOperationRole, role),
+            Method=verb,
+            Route=route,
+            Headers=operation._headers,
+            Body=contracts.Empty if operation._empty_body else contracts.ReadModel,
+        )
+        self._http_operations.add(name)
+        return self
+
+    def _grpc_operation(
+        self, name: str, role: int, method: str, key_field: str, body_field: str
+    ) -> ExternalServiceBuilder:
+        self._ensure_new_operation(name)
+        if not key_field or not key_field.strip():
+            raise ValueError(f"operation '{name}' needs the request field the key of the instance goes in")
+        self._operations[name] = contracts.ExternalServiceOperation(
+            Role=cast(contracts.ExternalServiceOperationRole, role),
+            Method=method,
+            KeyField=key_field,
+            BodyField=body_field,
+        )
+        self._grpc_operations.add(name)
+        return self
+
+    def _ensure_new_operation(self, name: str) -> None:
+        if not name or not name.strip():
+            raise ValueError("an operation needs a name")
+        if name in self._operations:
+            raise ValueError(f"the operation '{name}' is declared twice")
+
+    def _validate_operations(self, service: str) -> None:
+        if self._http_operations and self._type != contracts.Http:
+            names = ", ".join(sorted(self._http_operations))
+            raise ValueError(
+                f"the external service '{service}' declares HTTP operations ({names}), but it is not an HTTP endpoint"
+            )
+        if self._grpc_operations and self._type != _GRPC:
+            names = ", ".join(sorted(self._grpc_operations))
+            raise ValueError(
+                f"the external service '{service}' declares gRPC operations ({names}), but it is not a gRPC endpoint"
+            )
+        if self._allow_writes and self._type not in (contracts.Http, _GRPC):
+            raise ValueError(
+                f"the external service '{service}' allows writes, but only an HTTP or gRPC service can be written to"
+            )
+        for name in sorted(self._http_operations):
+            route = self._operations[name].Route
+            if _KEY_PLACEHOLDER not in route:
+                raise ValueError(
+                    f"the route of operation '{name}' of the external service '{service}' must contain "
+                    f"'{_KEY_PLACEHOLDER}' where the key of the instance goes"
+                )
+            if "://" in route or route.startswith("//"):
+                raise ValueError(
+                    f"the route of operation '{name}' of the external service '{service}' "
+                    "must be relative to the base address"
+                )
+        for name in sorted(self._grpc_operations):
+            if not _GRPC_METHOD.match(self._operations[name].Method):
+                raise ValueError(
+                    f"the method of operation '{name}' of the external service '{service}' "
+                    "must be 'package.Service/Method'"
+                )
+
     def _database_endpoint(
         self, endpoint_type: int, host: str, database: str, username: str, password: str, port: int
     ) -> ExternalServiceBuilder:
@@ -160,6 +390,7 @@ class ExternalServiceBuilder:
     def _contract(self, name: str) -> contracts.ExternalServiceDefinition:
         if self._grpc_descriptor_set is not None and self._type != _GRPC:
             raise ValueError(f"the external service '{name}' has a gRPC descriptor set, but it is not a gRPC endpoint")
+        self._validate_operations(name)
         if self._type in (contracts.Http, _GRPC):
             endpoint = contracts.ExternalServiceEndpoint(
                 Type=cast(contracts.ExternalServiceEndpointType, self._type),
@@ -169,6 +400,11 @@ class ExternalServiceBuilder:
                 Schema=(
                     contracts.GrpcSchema(Source=contracts.Descriptor, FileDescriptorSet=self._grpc_descriptor_set)
                     if self._grpc_descriptor_set is not None
+                    else None
+                ),
+                Writes=(
+                    contracts.ExternalServiceWrites(AllowWrites=self._allow_writes, Operations=self._operations)
+                    if self._allow_writes or self._operations
                     else None
                 ),
             )
