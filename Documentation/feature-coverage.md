@@ -34,6 +34,7 @@ a claim of behavioral equivalence with every option of the .NET API.
 | Concepts (`ConceptAs<T>`) | Yes | Covered (`@concept`) |
 | Compliance (PII) and encryption | Yes | Not yet |
 | Aggregates / unit of work / transactions | Yes | Not yet |
+| Captures | Management by CDL text | Covered: [Captures](captures.md). `@capture` classes are registered on connect, and `event_store.captures` validates, registers, starts, stops, deletes and lists captures and reads what they appended. The engine runs `api` and `events` sources with root-level `append` rules |
 | External services (HTTP, gRPC, database) | Yes | Registration covered, gRPC included: [External services](external-services.md). Write operations and [external service sinks](external-service-sinks.md) for read models and reducers covered; they need the contracts of a kernel with external service sinks |
 | Rehearsals and branches | Yes | Covered: rehearsal registration and merge, branch start, renew, discard and merge, working in a rehearsal's or branch's event store, reactors opted in per branch name, and the rehearsal and branch on the event context. See [Rehearsals and branches](rehearsals-and-branches.md) |
 | Event seeding, jobs, webhooks, event store subscriptions | Yes | Not yet |

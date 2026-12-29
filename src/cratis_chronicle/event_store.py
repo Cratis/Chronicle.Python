@@ -12,6 +12,7 @@ from cratis_chronicle_contracts import eventstores_pb2, eventstores_pb2_grpc, na
 from ._wire import ensure_command_succeeded
 from .artifacts import Artifacts, InstanceFactory
 from .branches import NAMESPACE_SEPARATOR, Branches, is_branch_namespace, reactor_runs_in_branch
+from .captures import Captures
 from .connection import ChronicleConnection
 from .constraints import Constraints
 from .event_sequences import EventLog, EventSequence
@@ -72,6 +73,7 @@ class EventStore:
         self.patterns = Patterns(connection, name, namespace)
         self.constraints = Constraints(connection, name)
         self.external_services = ExternalServices(connection, name)
+        self.captures = Captures(connection, name, namespace)
         self.event_log = EventLog(
             connection, self.event_types, name, namespace, event_sources=self.event_sources, branches=self.branches
         )
@@ -122,6 +124,8 @@ class EventStore:
         for cls in artifacts.reactors:
             if self._runs_here(cls):
                 await self.reactors.register(create(cls))
+        # A capture appends events the moment it starts, so it goes behind every observer that should see them.
+        await self.captures.register_discovered(artifacts.captures)
 
     def _runs_here(self, reactor: type) -> bool:
         # A branch is for trying things out without effects: only reactors opted in for the branch name run in it.
