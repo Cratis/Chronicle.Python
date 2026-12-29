@@ -89,6 +89,28 @@ class Customer:
     name: str = ""
 ```
 
+## Several services, in order
+
+A read model can be written to more than one service in a declared order, for a resource that depends on another. Name
+the services after the first with `then`. A removal goes the other way, the last service first, so the resource that
+depends on another is gone before the one it depends on. Every service needs a `read` operation and can be named once.
+
+```python
+@external_service_sink(
+    "DirectoryApi",
+    upsert="PutUser",
+    read="GetUser",
+    remove="DeleteUser",
+    then=[
+        ExternalServiceSinkTarget("GroupsApi", upsert="PutMembership", read="GetMembership", remove="DeleteMembership")
+    ],
+)
+@read_model
+@dataclass
+class User:
+    name: str = ""
+```
+
 ## What the service receives
 
 Every call carries a stable idempotency key and the correlation id: the HTTP headers `Idempotency-Key` and

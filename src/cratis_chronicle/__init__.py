@@ -95,6 +95,7 @@ from .external_services import (
     ExternalServiceBuilder,
     ExternalServiceReplay,
     ExternalServiceSink,
+    ExternalServiceSinkTarget,
     HttpOperationBuilder,
     external_service_sink,
 )
@@ -206,6 +207,7 @@ __all__ = [
     "ExternalServiceBuilder",
     "ExternalServiceReplay",
     "ExternalServiceSink",
+    "ExternalServiceSinkTarget",
     "HttpOperationBuilder",
     "ConstraintViolation",
     "EventContext",
