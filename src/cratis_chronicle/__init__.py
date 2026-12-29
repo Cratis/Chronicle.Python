@@ -18,6 +18,16 @@ from .branches import (
     is_valid_rehearsal_name,
     runs_in_branch,
 )
+from .captures import (
+    Capture,
+    CaptureDeclarationResult,
+    CapturedEvent,
+    Captures,
+    CaptureStatus,
+    CaptureValidationMessage,
+    capture,
+    registered_captures,
+)
 from .client import ChronicleClient
 from .concepts import concept
 from .connection_string import (
@@ -187,6 +197,12 @@ __all__ = [
     "ConflictingEventSourceRoutingError",
     "ConnectionStringError",
     "ConstraintBuilder",
+    "Capture",
+    "CaptureDeclarationResult",
+    "CaptureStatus",
+    "CaptureValidationMessage",
+    "CapturedEvent",
+    "Captures",
     "ExternalServiceBuilder",
     "ExternalServiceReplay",
     "ExternalServiceSink",
@@ -249,6 +265,7 @@ __all__ = [
     "causation",
     "children_from",
     "concept",
+    "capture",
     "constraint",
     "correlation",
     "count",
@@ -271,6 +288,7 @@ __all__ = [
     "reactor",
     "read_model",
     "reducer",
+    "registered_captures",
     "registered_migrations",
     "removed_with",
     "runs_in_branch",

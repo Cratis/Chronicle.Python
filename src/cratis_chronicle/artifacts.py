@@ -14,6 +14,7 @@ import pkgutil
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
+from .captures import registered_captures
 from .constraints import registered_constraints
 from .event_sources import EventSourceDefinition, registered_event_sources
 from .events import registered_event_types
@@ -40,6 +41,7 @@ class Artifacts:
     instance_factory: InstanceFactory = field(default=lambda cls: cls())
     event_sources: tuple[type | EventSourceDefinition, ...] = ()
     migrations: tuple[type, ...] = ()
+    captures: tuple[type, ...] = ()
 
     @classmethod
     def discover(cls, *packages: str, instance_factory: InstanceFactory | None = None) -> Artifacts:
@@ -54,6 +56,7 @@ class Artifacts:
             constraints=tuple(registered_constraints()),
             event_sources=tuple(registered_event_sources()),
             migrations=tuple(registered_migrations()),
+            captures=registered_captures(),
             **({"instance_factory": instance_factory} if instance_factory else {}),
         )
 
@@ -68,6 +71,7 @@ class Artifacts:
         projections, constraints = registered_projections(), set(registered_constraints())
         sources = registered_event_sources()
         migrations = set(registered_migrations())
+        captures = set(registered_captures())
         return cls(
             event_types=tuple(item for item in classes if item in events),
             reactors=tuple(item for item in classes if item in reactors),
@@ -76,6 +80,7 @@ class Artifacts:
             constraints=tuple(item for item in classes if item in constraints),
             event_sources=tuple(item for item in items if isinstance(item, EventSourceDefinition) or item in sources),
             migrations=tuple(filter(migrations.__contains__, classes)),
+            captures=tuple(item for item in classes if item in captures),
             **({"instance_factory": instance_factory} if instance_factory else {}),
         )
 

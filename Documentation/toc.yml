@@ -8,6 +8,8 @@
   href: authentication-and-tls.md
 - name: Event Sources and Streams
   href: event-sources.md
+- name: Captures
+  href: captures.md
 - name: External Services
   href: external-services.md
 - name: External Service Sinks
