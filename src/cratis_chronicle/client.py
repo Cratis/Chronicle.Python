@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from collections.abc import Callable, Mapping
 from types import TracebackType
 
 from .artifacts import Artifacts
@@ -14,6 +15,7 @@ from .connection import ChronicleConnection
 from .connection_string import ChronicleConnectionOptions, parse_connection_string
 from .errors import ChronicleConnectionError
 from .event_store import DEFAULT_NAMESPACE, EventStore
+from .external_services import ExternalServiceBuilder
 
 __all__ = ["ChronicleClient"]
 
@@ -35,6 +37,10 @@ class ChronicleClient:
 
     Pass ``propose_declared_defaults=True`` to send the defaults declared on event dataclasses when registering them.
     The kernel records the default of a field added to a registered generation, and refuses a different one later.
+
+    Pass ``external_services`` (service name to the function that configures it, as for
+    :meth:`~cratis_chronicle.ExternalServices.register`) to register external services in every event store before its
+    artifacts. A read model stored in an external service needs its service registered first.
     """
 
     def __init__(
@@ -47,6 +53,7 @@ class ChronicleClient:
         connect_timeout: float = 30.0,
         skip_compatibility_check: bool = False,
         propose_declared_defaults: bool = False,
+        external_services: Mapping[str, Callable[[ExternalServiceBuilder], object]] | None = None,
     ) -> None:
         options = parse_connection_string(connection) if isinstance(connection, str) else connection
         self._connection = ChronicleConnection(
@@ -56,6 +63,7 @@ class ChronicleClient:
         self._registrant = registrant if registrant is not None else _program_name()
         self._connect_timeout = connect_timeout
         self._propose_declared_defaults = propose_declared_defaults
+        self._external_services = dict(external_services or {})
         self._event_stores: dict[tuple[str, str], EventStore] = {}
         self._branch_names: dict[tuple[str, str], str] = {}
         self._lock = asyncio.Lock()
@@ -109,6 +117,9 @@ class ChronicleClient:
                     propose_declared_defaults=self._propose_declared_defaults,
                 )
                 await store.ensure()
+                # A read model stored in an external service is refused unless the service exists, so they go first.
+                for service, configure in self._external_services.items():
+                    await store.external_services.register(service, configure)
                 await store.register(self._artifacts if self._artifacts is not None else Artifacts.discover())
                 self._event_stores[key] = store
             return store
