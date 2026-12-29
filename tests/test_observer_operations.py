@@ -57,7 +57,8 @@ def store_with_rpc(monkeypatch):
     ("wire_state", "running_state"),
     [(contracts.Active, ObserverRunningState.ACTIVE), (99, ObserverRunningState.UNKNOWN)],
 )
-async def test_get_state_describes_observer_progress(store_with_rpc, wire_state, running_state) -> None:
+@pytest.mark.parametrize("is_replayable", [True, False])
+async def test_get_state_describes_observer_progress(store_with_rpc, wire_state, running_state, is_replayable) -> None:
     store, requests = store_with_rpc(
         "GetObserverInformation",
         contracts.ObserverInformation(
@@ -67,12 +68,13 @@ async def test_get_state_describes_observer_progress(store_with_rpc, wire_state,
             NextEventSequenceNumber=42,
             LastHandledEventSequenceNumber=40,
             TailEventSequenceNumber=55,
+            IsReplayable=is_replayable,
         ),
     )
 
     result = await store.observers.get_state(_OBSERVER_ID, event_sequence_id=_SEQUENCE_ID)
 
-    assert result == ObserverState(_OBSERVER_ID, running_state, True, 42, 40, 55)
+    assert result == ObserverState(_OBSERVER_ID, running_state, True, 42, 40, 55, is_replayable)
     (request,) = requests
     assert contracts.GetObserverInformationRequest.FromString(request) == contracts.GetObserverInformationRequest(
         **_SCOPE, EventSequenceId=_SEQUENCE_ID

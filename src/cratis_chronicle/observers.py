@@ -82,6 +82,7 @@ class ObserverState:
     next_event_sequence_number: int
     last_handled_event_sequence_number: int
     tail_event_sequence_number: int
+    is_replayable: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +186,7 @@ class Observers:
             next_event_sequence_number=response.NextEventSequenceNumber,
             last_handled_event_sequence_number=response.LastHandledEventSequenceNumber,
             tail_event_sequence_number=response.TailEventSequenceNumber,
+            is_replayable=response.IsReplayable,
         )
 
     async def replay(self, observer_id: str, *, event_sequence_id: str = "") -> UUID | None:

@@ -72,9 +72,11 @@ jobs:
     services:
       chronicle:
         # Pinned by digest; move it forward with the contracts the client is installed with.
-        image: cratis/chronicle:19.280.0-development@sha256:65b5bf3826a07600d7ce1429340e18644d476f82d2922a8bd805c2ddf0654d94
+        image: cratis/chronicle:19.281.0-development@sha256:c58ee3929761fb63a06ed40a216ace78a226c64eaaa8917004f38315c0d35fd6
         ports:
           - 35000:35000
+        # The external service sink specs host a service on the runner that the kernel calls by this name.
+        options: --add-host host.docker.internal:host-gateway
 
     steps:
       - name: Checkout
