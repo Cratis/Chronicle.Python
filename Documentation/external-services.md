@@ -92,10 +92,12 @@ await event_store.external_services.register(
             "PatchMember",
             "PATCH",
             "/groups/{group}/members/{member}",
-            lambda operation: operation.with_patch_body()
-            .rename_property("display_name", "DisplayName")
-            .omit_property("Id")
-            .with_environment_value("password", "MEMBER_PASSWORD"),
+            lambda operation: (
+                operation.with_patch_body()
+                .rename_property("display_name", "DisplayName")
+                .omit_property("Id")
+                .with_environment_value("password", "MEMBER_PASSWORD")
+            ),
         )
         .http_read(
             "ListMembers",

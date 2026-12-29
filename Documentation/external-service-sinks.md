@@ -81,7 +81,9 @@ depends on another is gone before the one it depends on. Every service needs a `
     upsert="PutUser",
     read="GetUser",
     remove="DeleteUser",
-    then=[ExternalServiceSinkTarget("GroupsApi", upsert="PutMembership", read="GetMembership", remove="DeleteMembership")],
+    then=[
+        ExternalServiceSinkTarget("GroupsApi", upsert="PutMembership", read="GetMembership", remove="DeleteMembership")
+    ],
 )
 @read_model
 @dataclass
