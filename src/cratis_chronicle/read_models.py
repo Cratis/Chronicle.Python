@@ -172,6 +172,12 @@ def _sink_definition(cls: type, descriptor: ReadModelDescriptor, sink_type: str)
                 Replay=readmodels_pb2.ExternalServiceReplay.Value(
                     "Disallowed" if external.replay == ExternalServiceReplay.DISALLOWED else "Allowed"
                 ),
+                Then=[
+                    readmodels_pb2.ExternalServiceSinkTarget(
+                        Service=target.service, Upsert=target.upsert, Remove=target.remove, Read=target.read
+                    )
+                    for target in external.then
+                ],
             ),
         )
     if descriptor.passive:

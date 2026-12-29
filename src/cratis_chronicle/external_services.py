@@ -42,13 +42,34 @@ in Chronicle. Declare the named operations on the service, with HTTP and gRPC sh
     )
 
 and name them on the read model with :func:`external_service_sink`. Writes need a kernel with external service sinks.
+
+A resource addressed by several values uses a placeholder per part of the composite key, in the path and in the query
+string (``/groups/{group}/members/{member}``). An operation can also shape its request and say where in the response the
+instance is::
+
+    builder.http_upsert(
+        "PatchMember",
+        "PATCH",
+        "/groups/{group}/members/{member}",
+        lambda operation: operation.with_patch_body()
+        .rename_property("display_name", "DisplayName")
+        .omit_property("Id")
+        .with_environment_value("password", "MEMBER_PASSWORD"),
+    ).http_read(
+        "ListMembers",
+        "GET",
+        "/groups/{group}/members",
+        lambda operation: operation.select_from_response("items").match_response("id", "{member}"),
+    )
+
+Shaping the request and the response selection need a kernel that has them.
 """
 
 from __future__ import annotations
 
 import enum
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar, cast
@@ -63,6 +84,7 @@ __all__ = [
     "ExternalServiceBuilder",
     "ExternalServiceReplay",
     "ExternalServiceSink",
+    "ExternalServiceSinkTarget",
     "ExternalServices",
     "HttpOperationBuilder",
     "external_service_sink",
@@ -71,7 +93,7 @@ __all__ = [
 
 C = TypeVar("C", bound=type)
 _SINK_ATTRIBUTE = "__chronicle_external_service_sink__"
-_KEY_PLACEHOLDER = "{key}"
+_PLACEHOLDER = re.compile(r"\{[A-Za-z_][A-Za-z0-9_.\-]*\}")
 _HTTP_METHODS = frozenset({"GET", "PUT", "POST", "PATCH", "DELETE"})
 _GRPC_METHOD = re.compile(r"^[^/\s]+/[^/\s]+$")
 EXTERNAL_SERVICE_SINK = "ExternalService"
@@ -92,6 +114,16 @@ class ExternalServiceReplay(enum.Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class ExternalServiceSinkTarget:
+    """A further external service a read model is written to, after the first, and the operations to use on it."""
+
+    service: str
+    upsert: str
+    read: str
+    remove: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class ExternalServiceSink:
     """Stores a read model in a registered external service, by the names of the operations to use."""
 
@@ -100,6 +132,7 @@ class ExternalServiceSink:
     read: str
     remove: str = ""
     replay: ExternalServiceReplay = ExternalServiceReplay.ALLOWED
+    then: tuple[ExternalServiceSinkTarget, ...] = ()
 
 
 def external_service_sink(
@@ -109,6 +142,7 @@ def external_service_sink(
     read: str,
     remove: str = "",
     replay: ExternalServiceReplay = ExternalServiceReplay.ALLOWED,
+    then: Sequence[ExternalServiceSinkTarget] = (),
 ) -> Callable[[C], C]:
     """Store a read model, projected or reduced, in the external service ``service`` instead of in Chronicle.
 
@@ -118,11 +152,23 @@ def external_service_sink(
     is read back from the service; without ``remove`` a removal is refused. With
     ``replay=ExternalServiceReplay.DISALLOWED`` the observer is not replayable. A passive read model has no storage,
     so it cannot have this sink.
+
+    ``then`` lists further services the same state is written to, in order after the first. A removal goes the other
+    way, the last service first, so a resource that depends on another is removed before the one it depends on. Every
+    service needs a ``read`` operation and a service can be named only once.
     """
     for argument, value in (("service", service), ("upsert", upsert), ("read", read)):
         if not value or not value.strip():
             raise ValueError(f"an external service sink needs a {argument}")
-    sink = ExternalServiceSink(service, upsert, read, remove, replay)
+    further = tuple(then)
+    for target in further:
+        for argument, value in (("service", target.service), ("upsert", target.upsert), ("read", target.read)):
+            if not value or not value.strip():
+                raise ValueError(f"a further external service of the sink needs a {argument}")
+    names = [service.strip(), *(target.service.strip() for target in further)]
+    if len(set(names)) != len(names):
+        raise ValueError("an external service sink names the same service more than once")
+    sink = ExternalServiceSink(service, upsert, read, remove, replay, further)
 
     def decorate(target: C) -> C:
         setattr(target, _SINK_ATTRIBUTE, sink)
@@ -142,6 +188,12 @@ class HttpOperationBuilder:
     def __init__(self) -> None:
         self._headers: dict[str, str] = {}
         self._empty_body = False
+        self._body: int | None = None
+        self._body_map: dict[str, str] = {}
+        self._body_omit: list[str] = []
+        self._body_values: dict[str, str] = {}
+        self._response_path = ""
+        self._response_match: dict[str, str] = {}
 
     def with_header(self, key: str, value: str) -> HttpOperationBuilder:
         """A header sent with this operation's request."""
@@ -151,6 +203,56 @@ class HttpOperationBuilder:
     def without_body(self) -> HttpOperationBuilder:
         """Send no request body, for an operation that does not take the read model as its body."""
         self._empty_body = True
+        return self
+
+    def with_patch_body(self) -> HttpOperationBuilder:
+        """Send a JSON Patch (RFC 6902) of what differs between the state the service holds and the desired state.
+
+        Only the top level properties are compared. Use it with an HTTP verb such as PATCH.
+        """
+        self._body = contracts.Patch
+        return self
+
+    def with_merge_patch_body(self) -> HttpOperationBuilder:
+        """Send a JSON Merge Patch (RFC 7386) of what differs between the held state and the desired state."""
+        self._body = contracts.MergePatch
+        return self
+
+    def rename_property(self, service_name: str, read_model_property: str) -> HttpOperationBuilder:
+        """Send a read model property under another name in the request body."""
+        self._body_map[service_name] = read_model_property
+        return self
+
+    def omit_property(self, read_model_property: str) -> HttpOperationBuilder:
+        """Leave a read model property out of the request body, such as one the service owns."""
+        self._body_omit.append(read_model_property)
+        return self
+
+    def with_value(self, service_name: str, value: str) -> HttpOperationBuilder:
+        """Add a property with a fixed value to the request body."""
+        self._body_values[service_name] = value
+        return self
+
+    def with_environment_value(self, service_name: str, environment_variable: str) -> HttpOperationBuilder:
+        """Add a property whose value the kernel reads from its environment variable when the request is built.
+
+        The secret is neither stored in the registration nor recorded in an event.
+        """
+        self._body_values[service_name] = "{env:" + environment_variable + "}"
+        return self
+
+    def select_from_response(self, path: str) -> HttpOperationBuilder:
+        """Say where in the response the instance is, or the list that holds it, as a dot separated path."""
+        self._response_path = path
+        return self
+
+    def match_response(self, response_property: str, value_or_placeholder: str) -> HttpOperationBuilder:
+        """Pick the instance out of a list in the response: the item whose property equals the value.
+
+        The value is text or a placeholder such as ``{member}`` for a part of the key. When no item matches, the
+        instance is absent.
+        """
+        self._response_match[response_property] = value_or_placeholder
         return self
 
 
@@ -265,7 +367,11 @@ class ExternalServiceBuilder:
     def http_upsert(
         self, name: str, method: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
     ) -> ExternalServiceBuilder:
-        """An HTTP operation that creates or replaces an instance. The ``route`` has ``{key}`` where the key goes."""
+        """An HTTP operation that creates or replaces an instance.
+
+        The ``route`` has ``{key}``, or a placeholder for a part of a composite key such as ``{group}``, where the key
+        goes, in the path and in the query string.
+        """
         return self._http_operation(name, contracts.Upsert, method, route, configure)
 
     def http_remove(
@@ -316,7 +422,15 @@ class ExternalServiceBuilder:
             Method=verb,
             Route=route,
             Headers=operation._headers,
-            Body=contracts.Empty if operation._empty_body else contracts.ReadModel,
+            Body=cast(
+                contracts.ExternalServiceOperationBody,
+                contracts.Empty if operation._empty_body else operation._body or contracts.ReadModel,
+            ),
+            BodyMap=operation._body_map,
+            BodyOmit=operation._body_omit,
+            BodyValues=operation._body_values,
+            ResponsePath=operation._response_path,
+            ResponseMatch=operation._response_match,
         )
         self._http_operations.add(name)
         return self
@@ -359,10 +473,10 @@ class ExternalServiceBuilder:
             )
         for name in sorted(self._http_operations):
             route = self._operations[name].Route
-            if _KEY_PLACEHOLDER not in route:
+            if not _PLACEHOLDER.search(route):
                 raise ValueError(
                     f"the route of operation '{name}' of the external service '{service}' must contain "
-                    f"'{_KEY_PLACEHOLDER}' where the key of the instance goes"
+                    "'{key}', or a placeholder such as '{group}' for a part of the key, where the instance goes"
                 )
             if "://" in route or route.startswith("//"):
                 raise ValueError(

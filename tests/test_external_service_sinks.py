@@ -16,6 +16,7 @@ from cratis_chronicle import (
     EventStore,
     ExternalServiceBuilder,
     ExternalServiceReplay,
+    ExternalServiceSinkTarget,
     ProjectionBuilder,
     event_type,
     external_service_sink,
@@ -369,3 +370,136 @@ async def test_the_decorators_work_in_either_order(session: tuple[EventStore, Si
     (definition,) = stub.RegisterMany.call_args.args[0].ReadModels
     assert definition.Sink.TypeId == "ExternalService"
     assert definition.Type.Identifier == "ordered"
+
+
+# ---- composite keys, shaped requests and several services ----
+
+
+def test_a_route_can_use_the_parts_of_a_composite_key() -> None:
+    operation = (
+        _http()
+        .allow_writes()
+        .http_read("Get", "GET", "/groups/{group}/members/{member}")
+        ._contract("svc")
+        .Endpoint.Writes.Operations["Get"]
+    )
+
+    assert operation.Route == "/groups/{group}/members/{member}"
+
+
+def test_a_route_without_any_placeholder_is_refused() -> None:
+    with pytest.raises(ValueError, match="placeholder"):
+        _http().allow_writes().http_read("Get", "GET", "/members")._contract("svc")
+
+
+def test_an_operation_shapes_the_request_and_selects_the_instance() -> None:
+    operations = (
+        _http()
+        .allow_writes()
+        .http_upsert(
+            "Patch",
+            "PATCH",
+            "/groups/{group}/members/{member}",
+            lambda operation: (
+                operation.with_patch_body()
+                .rename_property("display_name", "DisplayName")
+                .omit_property("Id")
+                .with_value("source", "chronicle")
+                .with_environment_value("password", "MEMBER_PASSWORD")
+            ),
+        )
+        .http_read(
+            "List",
+            "GET",
+            "/groups/{group}/members",
+            lambda operation: operation.select_from_response("items").match_response("id", "{member}"),
+        )
+        ._contract("svc")
+        .Endpoint.Writes.Operations
+    )
+
+    patch, listing = operations["Patch"], operations["List"]
+    assert patch.Body == contracts.Patch
+    assert dict(patch.BodyMap) == {"display_name": "DisplayName"}
+    assert list(patch.BodyOmit) == ["Id"]
+    assert dict(patch.BodyValues) == {"source": "chronicle", "password": "{env:MEMBER_PASSWORD}"}
+    assert listing.ResponsePath == "items"
+    assert dict(listing.ResponseMatch) == {"id": "{member}"}
+
+
+def test_a_merge_patch_is_its_own_body_kind() -> None:
+    operation = (
+        _http()
+        .allow_writes()
+        .http_upsert("Merge", "PATCH", "/m/{key}", lambda operation: operation.with_merge_patch_body())
+        ._contract("svc")
+        .Endpoint.Writes.Operations["Merge"]
+    )
+
+    assert operation.Body == contracts.MergePatch
+
+
+def test_a_sink_lists_further_services_in_order() -> None:
+    @external_service_sink(
+        "DirectoryApi",
+        upsert="PutUser",
+        read="GetUser",
+        then=[
+            ExternalServiceSinkTarget(
+                "GroupsApi", upsert="PutMembership", read="GetMembership", remove="DeleteMembership"
+            )
+        ],
+    )
+    @dataclass
+    class User:
+        name: str = ""
+
+    sink = external_service_sink_of(User)
+
+    assert sink is not None
+    assert [(target.service, target.remove) for target in sink.then] == [("GroupsApi", "DeleteMembership")]
+
+
+def test_a_sink_cannot_name_a_service_twice() -> None:
+    with pytest.raises(ValueError, match="more than once"):
+        external_service_sink(
+            "DirectoryApi",
+            upsert="Put",
+            read="Get",
+            then=[ExternalServiceSinkTarget("DirectoryApi", upsert="Put", read="Get")],
+        )
+
+
+def test_a_further_service_needs_a_read_operation() -> None:
+    with pytest.raises(ValueError, match="needs a read"):
+        external_service_sink(
+            "DirectoryApi",
+            upsert="Put",
+            read="Get",
+            then=[ExternalServiceSinkTarget("GroupsApi", upsert="Put", read="")],
+        )
+
+
+async def test_further_services_are_registered_in_order(session: tuple[EventStore, SimpleNamespace]) -> None:
+    store, stub = session
+
+    @external_service_sink(
+        "DirectoryApi",
+        upsert="PutUser",
+        read="GetUser",
+        then=[
+            ExternalServiceSinkTarget("MailboxApi", upsert="PutMailbox", read="GetMailbox"),
+            ExternalServiceSinkTarget(
+                "GroupsApi", upsert="PutMembership", read="GetMembership", remove="DeleteMembership"
+            ),
+        ],
+    )
+    @dataclass
+    class User:
+        name: str = ""
+
+    await store.read_models.register(User)
+
+    (definition,) = stub.RegisterMany.call_args.args[0].ReadModels
+    assert [target.Service for target in definition.Sink.ExternalService.Then] == ["MailboxApi", "GroupsApi"]
+    assert definition.Sink.ExternalService.Then[1].Remove == "DeleteMembership"
