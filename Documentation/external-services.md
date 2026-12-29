@@ -77,6 +77,42 @@ An HTTP operation takes a name, a verb (`GET`, `PUT`, `POST`, `PATCH` or `DELETE
 address, with `{key}` where the key of the instance goes. The optional function adds headers with `with_header` and
 drops the request body with `without_body()`; otherwise the read model is the body.
 
+A resource addressed by several values uses a placeholder for each part of the composite key, in the path and in the
+query string, such as `/groups/{group}/members/{member}?force=true`. A route needs at least one placeholder.
+
+An operation can also shape its request and say where in the response the instance is:
+
+```python
+await event_store.external_services.register(
+    "GroupsApi",
+    lambda builder: (
+        builder.http("https://groups.example.com")
+        .allow_writes()
+        .http_upsert(
+            "PatchMember",
+            "PATCH",
+            "/groups/{group}/members/{member}",
+            lambda operation: operation.with_patch_body()
+            .rename_property("display_name", "DisplayName")
+            .omit_property("Id")
+            .with_environment_value("password", "MEMBER_PASSWORD"),
+        )
+        .http_read(
+            "ListMembers",
+            "GET",
+            "/groups/{group}/members",
+            lambda operation: operation.select_from_response("items").match_response("id", "{member}"),
+        )
+    ),
+)
+```
+
+`with_merge_patch_body()` sends a JSON Merge Patch, and `with_value` adds a fixed value. `with_environment_value` names an
+environment variable of the Chronicle server that the value is read from when the request is built, so a secret is
+never stored in the registration or an event. A patch is computed from what differs between the state the service
+holds and the desired state, over the top level properties. See the
+[external service sink](https://www.cratis.io/chronicle/sinks/external-service/) for what the kernel does with them.
+
 ```python
 await event_store.external_services.register(
     "Ledger",
@@ -94,7 +130,7 @@ A gRPC operation names a unary method, `package.Service/Method`, and the request
 takes the field the read model goes in as a last argument; leave it out and the read model is the request message.
 
 The client refuses an invalid declaration when the service is built, with a `ValueError`: an HTTP verb that is not one of
-those above, a route without `{key}` or that is not relative, a gRPC method that is not `package.Service/Method`, a gRPC
+those above, a route without a placeholder or that is not relative, a gRPC method that is not `package.Service/Method`, a gRPC
 operation without a key field, a duplicate operation name, HTTP operations on a gRPC service (or the reverse), and
 `allow_writes()` on a database service. The kernel validates the same rules again on registration. Writing needs a kernel
 with external service sinks.
