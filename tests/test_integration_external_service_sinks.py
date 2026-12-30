@@ -79,6 +79,18 @@ class Recorder:
 # ---- the HTTP service: PUT, POST, DELETE and GET /customers/{key} ----
 
 
+PAGES = 3
+PAGE_SIZE = 2
+
+
+def _page(path: str) -> bytes:
+    """A list wrapped in an envelope, ``PAGE_SIZE`` customers at a time, the next page under ``paging.next``."""
+    page = int(path.partition("page=")[2] or 1)
+    items = [{"id": f"paged-{(page - 1) * PAGE_SIZE + n}", "name": f"Customer {page}.{n}"} for n in range(PAGE_SIZE)]
+    next_page = f"/paged?page={page + 1}" if page < PAGES else None
+    return json.dumps({"data": {"items": items}, "paging": {"next": next_page}}).encode()
+
+
 def _http_handler(recorder: Recorder) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def _handle(self) -> None:
@@ -89,7 +101,9 @@ def _http_handler(recorder: Recorder) -> type[BaseHTTPRequestHandler]:
             key = self.path.rsplit("/", 1)[-1]
             status, payload = 204, b""
             with recorder.lock:
-                if self.command in ("PUT", "POST"):
+                if self.path.startswith("/paged"):
+                    status, payload = 200, _page(self.path)
+                elif self.command in ("PUT", "POST"):
                     recorder.stored[key] = body or {}
                 elif self.command == "DELETE":
                     recorder.stored.pop(key, None)
@@ -652,5 +666,103 @@ async def test_a_post_stated_idempotent_leaves_a_derived_replay_replayable(http_
         store = await client.get_event_store(_store_name())
         assert (await store.observers.get_state(observer_id)).is_replayable
         assert await store.observers.replay(observer_id) is not None
+    finally:
+        await client.close()
+
+
+# ---- stored secrets and captures ----
+
+
+@event_type(id="CustomerPaged")
+@dataclass
+class CustomerPaged:
+    name: str
+
+
+async def test_a_stored_secret_is_sent_as_the_header_of_the_operation_and_never_returned(
+    http_service: tuple[str, Recorder],
+) -> None:
+    url, recorder = http_service
+    secret = f"secret-{uuid.uuid4().hex}"
+    key = str(uuid.uuid4())
+    store_name = _store_name()
+    assert CONNECTION_STRING
+    admin = ChronicleClient(CONNECTION_STRING, artifacts=Artifacts.of([]))
+    await admin.connect()
+    try:
+        await (await admin.get_event_store(store_name)).secrets.set("orders-api-key", secret)
+    finally:
+        await admin.close()
+    services: dict[str, Callable[[ExternalServiceBuilder], object]] = {
+        "HttpCustomers": lambda builder: (
+            builder.http(url)
+            .allow_writes()
+            .http_put_upsert(
+                "PutCustomer",
+                "/customers/{key}",
+                lambda operation: operation.with_secret_header("X-Api-Key", "orders-api-key"),
+            )
+            .http_delete_remove("DeleteCustomer", "/customers/{key}")
+            .http_get_read("GetCustomer", "/customers/{key}", lambda operation: operation.without_body())
+        )
+    }
+    client = await _client([CustomerRenamed, CustomerRemoved, HttpProjectedCustomerProjection], services)
+    try:
+        store = await client.get_event_store(store_name)
+        listed = await store.secrets.list()
+        assert [(item.name, item.scope.value) for item in listed] == [("orders-api-key", "EventStore")]
+
+        appended = await store.event_log.append(key, CustomerRenamed("Ada"))
+        appended.raise_if_failed()
+        await _processed(store, "it-http-projected-customer-projection", appended.sequence_number)
+
+        (upsert,) = await _eventually(lambda: recorder.for_key(key, "PUT"), lambda calls: len(calls) == 1)
+        assert upsert.headers["x-api-key"] == secret
+
+        assert await store.secrets.remove("orders-api-key") is True
+        assert await store.secrets.list() == []
+    finally:
+        await client.close()
+
+
+async def test_a_paged_capture_follows_every_page_of_the_wrapped_list(http_service: tuple[str, Recorder]) -> None:
+    url, recorder = http_service
+    declaration = """
+        capture PagedCustomers
+          source api
+            api Customers
+            route /paged
+            poll 1m
+            response data.items
+            paging url paging.next
+            pages 10
+          key id
+          append CustomerPaged
+            when added
+            name = $.name
+        """
+    services: dict[str, Callable[[ExternalServiceBuilder], object]] = {"Customers": lambda builder: builder.http(url)}
+    client = await _client([CustomerPaged], services)
+    try:
+        store = await client.get_event_store(_store_name())
+        result = await store.captures.register(str(uuid.uuid4()), declaration)
+        assert result.is_success, [str(message) for message in result.messages]
+
+        async def sources() -> list[str]:
+            events = await store.event_log.get_from(0)
+            return sorted({event.context.event_source_id for event in events})
+
+        expected = [f"paged-{n}" for n in range(PAGES * PAGE_SIZE)]
+        deadline = asyncio.get_running_loop().time() + 30
+        found = await sources()
+        while found != expected and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.3)
+            found = await sources()
+        assert found == expected
+        assert {call.target for call in recorder.calls if call.target.startswith("/paged")} >= {
+            "/paged",
+            "/paged?page=2",
+            "/paged?page=3",
+        }
     finally:
         await client.close()
