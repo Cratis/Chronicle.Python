@@ -64,18 +64,50 @@ await event_store.external_services.register(
     lambda builder: (
         builder.http("https://api.example.com")
         .allow_writes()
-        .http_upsert(
-            "PutCustomer", "PUT", "/customers/{key}", lambda operation: operation.with_header("X-Mode", "full")
-        )
-        .http_remove("DeleteCustomer", "DELETE", "/customers/{key}")
-        .http_read("GetCustomer", "GET", "/customers/{key}", lambda operation: operation.without_body())
+        .http_put_upsert("PutCustomer", "/customers/{key}", lambda operation: operation.with_header("X-Mode", "full"))
+        .http_delete_remove("DeleteCustomer", "/customers/{key}")
+        .http_get_read("GetCustomer", "/customers/{key}", lambda operation: operation.without_body())
     ),
 )
 ```
 
-An HTTP operation takes a name, a verb (`GET`, `PUT`, `POST`, `PATCH` or `DELETE`) and a route relative to the service's
-address, with `{key}` where the key of the instance goes. The optional function adds headers with `with_header` and
-drops the request body with `without_body()`; otherwise the read model is the body.
+An HTTP operation takes a name and a route relative to the service's address, with `{key}` where the key of the
+instance goes. The verb is part of the builder method: `http_put_upsert`, `http_post_upsert`, `http_patch_upsert`,
+`http_delete_remove`, `http_post_remove`, `http_get_read` and `http_post_read`. The generic `http_upsert`,
+`http_remove` and `http_read` take the verb (`GET`, `PUT`, `POST`, `PATCH` or `DELETE`) as an argument and keep working.
+The optional function adds headers with `with_header` and drops the request body with `without_body()`; otherwise the
+read model is the body.
+
+### Idempotent operations
+
+Replaying a read model into a service is safe only when repeating a write leaves the same result. That is a property of
+each write operation (an upsert or a remove; a read is always safe to repeat), and three terms are easy to mix up:
+
+| Term | What it is |
+| --- | --- |
+| Idempotent operation | The author's statement that repeating one write operation leaves the same result. Declared per operation with `idempotent()` / `not_idempotent()` or, for gRPC, `ExternalServiceIdempotency` |
+| Idempotency key | The mechanism: the stable `Idempotency-Key` header (HTTP) or `idempotency-key` metadata (gRPC) the kernel sends with every write, the same for a redelivered or replayed step. A service that honors it can make a write repeatable |
+| Replay policy | What the [sink](external-service-sinks.md#replay) allows. It can only narrow what the operations allow |
+
+An HTTP operation takes its idempotency from the verb (RFC 9110): `GET`, `PUT` and `DELETE` are idempotent, `POST` and
+`PATCH` are not. `idempotent()` and `not_idempotent()` on the operation override the verb, such as for a `POST` to a
+service that honors the idempotency key, or a `PUT` that appends:
+
+```python
+await event_store.external_services.register(
+    "OrdersApi",
+    lambda builder: (
+        builder.http("https://orders.example.com")
+        .allow_writes()
+        .http_post_upsert("CreateOrder", "/orders/{key}", lambda operation: operation.idempotent())
+        .http_delete_remove("CancelOrder", "/orders/{key}", lambda operation: operation.not_idempotent())
+        .http_get_read("GetOrder", "/orders/{key}")
+    ),
+)
+```
+
+A statement on a read operation is ignored. A service, and so a sink, can be replayed only when every write operation
+the sink uses is idempotent.
 
 A resource addressed by several values uses a placeholder for each part of the composite key, in the path and in the
 query string, such as `/groups/{group}/members/{member}?force=true`. A route needs at least one placeholder.
@@ -121,19 +153,36 @@ await event_store.external_services.register(
     lambda builder: (
         builder.grpc("https://ledger.example.com")
         .allow_writes()
-        .grpc_upsert("PutAccount", "ledger.Accounts/Put", "account_id", "account")
-        .grpc_remove("CloseAccount", "ledger.Accounts/Close", "account_id")
+        .grpc_upsert(
+            "PutAccount",
+            "ledger.Accounts/Put",
+            "account_id",
+            "account",
+            idempotency=ExternalServiceIdempotency.IDEMPOTENT,
+        )
+        .grpc_remove(
+            "CloseAccount",
+            "ledger.Accounts/Close",
+            "account_id",
+            idempotency=ExternalServiceIdempotency.NOT_IDEMPOTENT,
+        )
         .grpc_read("GetAccount", "ledger.Accounts/Get", "account_id")
     ),
 )
 ```
 
 A gRPC operation names a unary method, `package.Service/Method`, and the request field the key goes in. `grpc_upsert`
-takes the field the read model goes in as a last argument; leave it out and the read model is the request message.
+takes the field the read model goes in as an optional fourth argument; leave it out and the read model is the request
+message.
+
+A gRPC method has no verb to imply whether repeating it is safe, so `grpc_upsert` and `grpc_remove` require a keyword
+`idempotency`: `ExternalServiceIdempotency.IDEMPOTENT` or `NOT_IDEMPOTENT`. Leaving it out is a `TypeError`. This client
+is not published yet, so the older form without it is gone rather than deprecated. Chronicle treats a gRPC write
+that reaches the kernel without a statement as not idempotent.
 
 The client refuses an invalid declaration when the service is built, with a `ValueError`: an HTTP verb that is not one of
 those above, a route without a placeholder or that is not relative, a gRPC method that is not `package.Service/Method`, a gRPC
-operation without a key field, a duplicate operation name, HTTP operations on a gRPC service (or the reverse), and
+operation without a key field, a gRPC write without an idempotency, a duplicate operation name, HTTP operations on a gRPC service (or the reverse), and
 `allow_writes()` on a database service. The kernel validates the same rules again on registration. Writing needs a kernel
 with external service sinks.
 

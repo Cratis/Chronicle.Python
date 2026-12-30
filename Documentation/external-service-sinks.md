@@ -1,6 +1,6 @@
 ---
 title: External service sinks
-description: Store a Chronicle read model or reducer in an HTTP or gRPC external service from Python, with read-back, idempotent writes, replay control and echo protection.
+description: Store a Chronicle read model or reducer in an HTTP or gRPC external service from Python, with read-back, idempotent operations, replay policy and echo protection.
 ---
 
 An external service sink stores a read model, projected or reduced, in an
@@ -21,16 +21,10 @@ model and a reducer's.
 ```python
 from dataclasses import dataclass
 
-from cratis_chronicle import ExternalServiceReplay, external_service_sink, read_model
+from cratis_chronicle import external_service_sink, read_model
 
 
-@external_service_sink(
-    "CustomersApi",
-    upsert="PutCustomer",
-    remove="DeleteCustomer",
-    read="GetCustomer",
-    replay=ExternalServiceReplay.ALLOWED,
-)
+@external_service_sink("CustomersApi", upsert="PutCustomer", remove="DeleteCustomer", read="GetCustomer")
 @read_model
 @dataclass
 class Customer:
@@ -43,7 +37,7 @@ class Customer:
 | `upsert` | The operation that creates or replaces an instance. Required |
 | `read` | The operation that reads an instance back. Required: the previous state always comes from the service |
 | `remove` | The operation that removes an instance. Without it, a removal is refused |
-| `replay` | `ExternalServiceReplay.ALLOWED` (the default) or `ExternalServiceReplay.DISALLOWED` |
+| `replay` | Optional. `ExternalServiceReplay.DERIVED` (the default when left out), `ALLOWED` or `DISALLOWED`. It only narrows what the operations allow; see [Replay](#replay) |
 
 The decorator can sit above or below `@read_model`. It refuses an empty service, upsert or read name with a
 `ValueError`. A passive read model has no storage, so registering one with the sink raises `InvalidArtifactError`, as
@@ -60,8 +54,8 @@ async with ChronicleClient(
         "CustomersApi": lambda builder: (
             builder.http("https://api.example.com")
             .allow_writes()
-            .http_upsert("PutCustomer", "PUT", "/customers/{key}")
-            .http_read("GetCustomer", "GET", "/customers/{key}", lambda operation: operation.without_body())
+            .http_put_upsert("PutCustomer", "/customers/{key}")
+            .http_get_read("GetCustomer", "/customers/{key}", lambda operation: operation.without_body())
         )
     },
 ) as client:
@@ -74,9 +68,18 @@ names an operation of another role, that has no read operation, or whose read mo
 
 ## Replay
 
-Replay is part of the sink. With `ALLOWED` a replay re-sends the state with the same idempotency keys as the first time,
-so a service that honors them does not apply a write twice. With `DISALLOWED` the observer is not replayable, for
-projections and reducers alike. A replay request returns no job (`event_store.observers.replay` returns `None`), nothing
+Whether a read model can be replayed depends on its write operations, not on the sink. Each upsert and remove is
+[idempotent or not](external-services.md#idempotent-operations): repeating an idempotent write leaves the same result,
+and the kernel sends the same `Idempotency-Key` on a replay as the first time. The sink's `replay` is a policy that can
+only narrow what the operations allow:
+
+| `replay` | Effect |
+| --- | --- |
+| `DERIVED` (left out) | Replayable when every write operation the sink uses, including those of `then` services, is idempotent; otherwise the observer is not replayable |
+| `ALLOWED` | A replay re-sends the state. The kernel refuses to register the read model when a write operation it uses is not idempotent |
+| `DISALLOWED` | The observer is not replayable, whatever the operations are |
+
+With a non-replayable observer, a replay request returns no job (`event_store.observers.replay` returns `None`), nothing
 is re-sent, and `event_store.observers.get_state(...).is_replayable` is `False`:
 
 ```python
@@ -88,6 +91,21 @@ is re-sent, and `event_store.observers.get_state(...).is_replayable` is `False`:
 class Customer:
     name: str = ""
 ```
+
+### Replay allowed over a write that is not idempotent
+
+`ExternalServiceReplay.ALLOWED` over a write that is not idempotent is refused when the read model is registered. The
+kernel answers `FailedPrecondition` and names the operation and how to fix it, which the client raises unchanged as the
+`grpc.aio.AioRpcError` of the registration (`ChronicleClient.get_event_store`, or `store.register`):
+
+```text
+replay is allowed, but the Upsert operation 'PostCustomer' of 'HttpCustomers' is a POST and a POST is not idempotent
+unless declared so, so a replay could repeat its effect. Declare the operation idempotent if the service honors the
+idempotency key (or the write is naturally repeatable), or declare replay none.
+```
+
+Fix it by marking the operation `idempotent()` when the service honors the key, or by leaving `replay` out or choosing
+`DISALLOWED`.
 
 ## Several services, in order
 
@@ -131,11 +149,20 @@ are not supported.
 test process hosts the external service, an HTTP server and a gRPC server (described by a descriptor set), and the
 kernel calls it. For both transports, and for a projection and a reducer, it proves that an upsert arrives with
 `Idempotency-Key` and `X-Correlation-Id` (metadata for gRPC), that the state is read back and an unchanged state is
-not written, that a changed state writes with a new key, that a removal event sends the remove operation, and that
-`ExternalServiceReplay.DISALLOWED` makes the observer not replayable.
+not written, that a changed state writes with a new key, and that a removal event sends the remove operation. It also
+proves the replay policy: `DISALLOWED` makes the observer not replayable, a derived replay over a `POST` that is not
+idempotent is not replayable while the same `POST` stated `idempotent()` is, and `ALLOWED` over a non-idempotent `POST`
+or gRPC write is refused with the kernel's message.
 
-The kernel runs in a container, so it must reach the host: start it with
-`docker run --add-host host.docker.internal:host-gateway -p 35000:35000 cratis/chronicle:19.281.0-development`
+The idempotency specs need a kernel that has per-operation idempotency, which is later than the pinned
+`cratis/chronicle:19.281.0-development` image the CI job uses; move the image digest in `.github/workflows/build.yml` and
+the contracts pin in `pyproject.toml` forward together with the kernel release that carries it. To run them before then,
+build the kernel from the Chronicle source that has the feature, run it on port 35000 (for example
+`dotnet run --project Source/Kernel/Server` with a MongoDB replica set on `localhost:27017`), and point the specs at
+the host with `CHRONICLE_TEST_HOST_ADDRESS=localhost`.
+
+A kernel in a container must reach the host: start it with
+`docker run --add-host host.docker.internal:host-gateway -p 35000:35000 cratis/chronicle:<version>-development`
 (the CI service container has the same `--add-host` option). The specs name the host as `host.docker.internal`; set
 `CHRONICLE_TEST_HOST_ADDRESS` to use another address. Then run
 `CHRONICLE_CONNECTION_STRING=chronicle://localhost:35000 pytest -m integration --no-cov`.

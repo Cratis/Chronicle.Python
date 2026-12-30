@@ -9,9 +9,9 @@ async def register(event_store: EventStore, token: str) -> None:
             builder.http("https://api.example.com")
             .with_bearer_token(token)
             .allow_writes()
-            .http_upsert("PutCustomer", "PUT", "/customers/{key}")
-            .http_remove("DeleteCustomer", "DELETE", "/customers/{key}")
-            .http_read("GetCustomer", "GET", "/customers/{key}", lambda operation: operation.without_body())
+            .http_put_upsert("PutCustomer", "/customers/{key}")
+            .http_delete_remove("DeleteCustomer", "/customers/{key}")
+            .http_get_read("GetCustomer", "/customers/{key}", lambda operation: operation.without_body())
         ),
     )
 ```
