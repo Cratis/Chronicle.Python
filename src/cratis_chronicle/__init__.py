@@ -93,6 +93,7 @@ from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
 from .external_services import (
     ExternalServiceBuilder,
+    ExternalServiceIdempotency,
     ExternalServiceReplay,
     ExternalServiceSink,
     ExternalServiceSinkTarget,
@@ -147,6 +148,7 @@ from .scheduled_appends import (
     ScheduleResult,
     ScheduleStatus,
 )
+from .secrets import SecretDescription, SecretScope
 from .tags import NamedTag, tag
 from .telemetry import WellKnownTelemetryNames
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
@@ -205,6 +207,7 @@ __all__ = [
     "CapturedEvent",
     "Captures",
     "ExternalServiceBuilder",
+    "ExternalServiceIdempotency",
     "ExternalServiceReplay",
     "ExternalServiceSink",
     "ExternalServiceSinkTarget",
@@ -306,6 +309,8 @@ __all__ = [
     "CancelStatus",
     "ScheduleResult",
     "ScheduledAppend",
+    "SecretDescription",
+    "SecretScope",
     "ScheduledAppendsNotSupportedError",
     "ScheduledEvent",
     "ScheduledAppendState",

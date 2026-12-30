@@ -173,3 +173,84 @@ def test_a_descriptor_set_on_an_endpoint_that_is_not_grpc_is_refused_naming_the_
 
     with pytest.raises(ValueError, match="'api'"):
         builder._contract("api")
+
+
+def test_a_managed_identity_carries_its_scope_and_client_id_instead_of_an_authorization() -> None:
+    builder = ExternalServiceBuilder().http("https://api.example.com").with_bearer_token("old")
+    endpoint = builder.with_managed_identity("api://orders/.default", "client-1")._contract("svc").Endpoint
+
+    assert endpoint.Http.ManagedIdentity.Scope == "api://orders/.default"
+    assert endpoint.Http.ManagedIdentity.ClientId == "client-1"
+    assert not endpoint.Http.HasField("Authorization")
+
+
+def test_the_system_assigned_identity_has_no_client_id() -> None:
+    endpoint = (
+        ExternalServiceBuilder().grpc("https://g.example.com").with_managed_identity("scope")._contract("svc").Endpoint
+    )
+
+    assert endpoint.Http.ManagedIdentity.ClientId == ""
+    assert endpoint.Http.ManagedIdentity.Scope == "scope"
+
+
+def test_choosing_another_authorization_after_a_managed_identity_replaces_it() -> None:
+    endpoint = (
+        ExternalServiceBuilder()
+        .http("https://api.example.com")
+        .with_managed_identity("scope")
+        .with_bearer_token("token")
+        ._contract("svc")
+        .Endpoint
+    )
+
+    assert not endpoint.Http.HasField("ManagedIdentity")
+    assert endpoint.Http.Authorization.Value1.Token == "token"
+
+
+def test_a_managed_identity_needs_a_scope() -> None:
+    with pytest.raises(ValueError, match="scope"):
+        ExternalServiceBuilder().http("https://api.example.com").with_managed_identity(" ")
+
+
+def test_an_operation_declares_the_stored_secrets_it_uses() -> None:
+    operation = (
+        ExternalServiceBuilder()
+        .http("https://api.example.com")
+        .allow_writes()
+        .http_put_upsert(
+            "Put",
+            "/orders/{key}",
+            lambda operation: (
+                operation.with_secret_header("X-Api-Key", "orders-api-key")
+                .with_secret_header("X-Customer-Token", "customer-{key}-token")
+                .with_secret_value("client_secret", "orders-client-secret")
+            ),
+        )
+        ._contract("svc")
+        .Endpoint.Writes.Operations["Put"]
+    )
+
+    assert dict(operation.HeaderSecrets) == {"X-Api-Key": "orders-api-key", "X-Customer-Token": "customer-{key}-token"}
+    assert dict(operation.BodySecrets) == {"client_secret": "orders-client-secret"}
+    assert not operation.Headers
+    assert not operation.BodyValues
+
+
+def test_an_operation_without_secrets_declares_none() -> None:
+    operation = (
+        ExternalServiceBuilder()
+        .http("https://api.example.com")
+        .allow_writes()
+        .http_put_upsert("Put", "/orders/{key}")
+        ._contract("svc")
+        .Endpoint.Writes.Operations["Put"]
+    )
+
+    assert not operation.HeaderSecrets
+    assert not operation.BodySecrets
+
+
+def test_the_environment_value_is_gone() -> None:
+    from cratis_chronicle import HttpOperationBuilder
+
+    assert not hasattr(HttpOperationBuilder, "with_environment_value")

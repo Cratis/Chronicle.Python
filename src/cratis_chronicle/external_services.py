@@ -35,10 +35,22 @@ in Chronicle. Declare the named operations on the service, with HTTP and gRPC sh
         lambda builder: (
             builder.http("https://api.example.com")
             .allow_writes()
-            .http_upsert("PutCustomer", "PUT", "/customers/{key}")
-            .http_remove("DeleteCustomer", "DELETE", "/customers/{key}")
-            .http_read("GetCustomer", "GET", "/customers/{key}", lambda operation: operation.without_body())
+            .http_put_upsert("PutCustomer", "/customers/{key}")
+            .http_delete_remove("DeleteCustomer", "/customers/{key}")
+            .http_get_read("GetCustomer", "/customers/{key}", lambda operation: operation.without_body())
         ),
+    )
+
+A write operation is idempotent when repeating it leaves the same result, which is what lets the state be replayed. An
+HTTP operation takes that from its verb (GET, PUT and DELETE are idempotent, POST and PATCH are not) unless it says
+``idempotent()`` or ``not_idempotent()``. A gRPC write has no verb and must state it::
+
+    builder.grpc("https://ledger.example.com").allow_writes().grpc_upsert(
+        "PutCustomer",
+        "ledger.Customers/Put",
+        "customer_id",
+        "customer",
+        idempotency=ExternalServiceIdempotency.IDEMPOTENT,
     )
 
 and name them on the read model with :func:`external_service_sink`. Writes need a kernel with external service sinks.
@@ -54,7 +66,7 @@ instance is::
         lambda operation: operation.with_patch_body()
         .rename_property("display_name", "DisplayName")
         .omit_property("Id")
-        .with_environment_value("password", "MEMBER_PASSWORD"),
+        .with_secret_value("password", "member-password"),
     ).http_read(
         "ListMembers",
         "GET",
@@ -82,6 +94,7 @@ from .connection import ChronicleConnection
 
 __all__ = [
     "ExternalServiceBuilder",
+    "ExternalServiceIdempotency",
     "ExternalServiceReplay",
     "ExternalServiceSink",
     "ExternalServiceSinkTarget",
@@ -103,14 +116,44 @@ EXTERNAL_SERVICE_SINK = "ExternalService"
 _GRPC = 3
 
 
+class ExternalServiceIdempotency(enum.Enum):
+    """Whether repeating a write operation of an external service leaves the same result.
+
+    This is the property of one operation. It is not the ``Idempotency-Key`` header or call metadata the kernel sends
+    with every write (the mechanism a service can honor to make a write repeatable) and it is not the replay policy of
+    a sink (what the sink allows, which can only narrow what its operations allow).
+    """
+
+    IDEMPOTENT = "Idempotent"
+    """Repeating the operation leaves the same result, so a replay can go through it."""
+
+    NOT_IDEMPOTENT = "NotIdempotent"
+    """Repeating the operation can change the result again, so a replay cannot go through it."""
+
+
+_IDEMPOTENCY_WIRE = {
+    ExternalServiceIdempotency.IDEMPOTENT: contracts.Idempotent,
+    ExternalServiceIdempotency.NOT_IDEMPOTENT: contracts.NotIdempotent,
+}
+
+
 class ExternalServiceReplay(enum.Enum):
-    """Whether the state of a read model stored in an external service can be replayed."""
+    """Whether the state of a read model stored in an external service can be replayed.
+
+    A replay policy only narrows what the write operations allow: ``ALLOWED`` over a write that is not idempotent is
+    refused when the read model is registered.
+    """
 
     ALLOWED = "Allowed"
-    """Replay re-sends the writes with the same idempotency keys."""
+    """Replay re-sends the writes with the same idempotency keys. Refused when a write operation the sink uses is not
+    idempotent."""
 
     DISALLOWED = "Disallowed"
     """The observer is not replayable: nothing is re-sent."""
+
+    DERIVED = "Derived"
+    """Not stated: replay is allowed when every write operation the sink uses is idempotent, otherwise the observer is
+    not replayable. This is the default."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,7 +174,7 @@ class ExternalServiceSink:
     upsert: str
     read: str
     remove: str = ""
-    replay: ExternalServiceReplay = ExternalServiceReplay.ALLOWED
+    replay: ExternalServiceReplay = ExternalServiceReplay.DERIVED
     then: tuple[ExternalServiceSinkTarget, ...] = ()
 
 
@@ -141,7 +184,7 @@ def external_service_sink(
     upsert: str,
     read: str,
     remove: str = "",
-    replay: ExternalServiceReplay = ExternalServiceReplay.ALLOWED,
+    replay: ExternalServiceReplay = ExternalServiceReplay.DERIVED,
     then: Sequence[ExternalServiceSinkTarget] = (),
 ) -> Callable[[C], C]:
     """Store a read model, projected or reduced, in the external service ``service`` instead of in Chronicle.
@@ -149,9 +192,13 @@ def external_service_sink(
     The external service is the storage: nothing is materialized in Chronicle and the read model is in the shape the
     service expects. ``upsert``, ``read`` and ``remove`` name operations declared when the service is registered (see
     :class:`ExternalServiceBuilder`) and the service must allow writes. ``read`` is required, because the previous state
-    is read back from the service; without ``remove`` a removal is refused. With
-    ``replay=ExternalServiceReplay.DISALLOWED`` the observer is not replayable. A passive read model has no storage,
-    so it cannot have this sink.
+    is read back from the service; without ``remove`` a removal is refused.
+
+    ``replay`` is optional and only narrows what the write operations allow. Left out it is derived: the observer is
+    replayable when every write operation the sink uses is idempotent. ``ExternalServiceReplay.DISALLOWED`` makes the
+    observer not replayable. ``ExternalServiceReplay.ALLOWED`` over a write that is not idempotent is refused by the
+    kernel when the read model is registered, with a message naming the operation. A passive read model has no
+    storage, so it cannot have this sink.
 
     ``then`` lists further services the same state is written to, in order after the first. A removal goes the other
     way, the last service first, so a resource that depends on another is removed before the one it depends on. Every
@@ -192,8 +239,28 @@ class HttpOperationBuilder:
         self._body_map: dict[str, str] = {}
         self._body_omit: list[str] = []
         self._body_values: dict[str, str] = {}
+        self._header_secrets: dict[str, str] = {}
+        self._body_secrets: dict[str, str] = {}
         self._response_path = ""
         self._response_match: dict[str, str] = {}
+        self._idempotency: ExternalServiceIdempotency | None = None
+
+    def idempotent(self) -> HttpOperationBuilder:
+        """State that repeating the operation leaves the same result.
+
+        The service honors the idempotency key the kernel sends, or the write is naturally repeatable. This overrides
+        what the verb implies, such as for a POST.
+        """
+        self._idempotency = ExternalServiceIdempotency.IDEMPOTENT
+        return self
+
+    def not_idempotent(self) -> HttpOperationBuilder:
+        """State that repeating the operation can change the result again, such as a PUT that appends.
+
+        This overrides what the verb implies.
+        """
+        self._idempotency = ExternalServiceIdempotency.NOT_IDEMPOTENT
+        return self
 
     def with_header(self, key: str, value: str) -> HttpOperationBuilder:
         """A header sent with this operation's request."""
@@ -233,12 +300,22 @@ class HttpOperationBuilder:
         self._body_values[service_name] = value
         return self
 
-    def with_environment_value(self, service_name: str, environment_variable: str) -> HttpOperationBuilder:
-        """Add a property whose value the kernel reads from its environment variable when the request is built.
+    def with_secret_header(self, header: str, secret_name: str) -> HttpOperationBuilder:
+        """Send a header whose value is a stored secret, resolved by the kernel when the request is built.
 
-        The secret is neither stored in the registration nor recorded in an event.
+        The secret is stored with ``event_store.secrets.set`` and never travels with the registration. ``secret_name``
+        can hold ``{key}``, or a placeholder for a part of a composite key, so each instance is written with its own
+        secret (``customer-{key}-token``).
         """
-        self._body_values[service_name] = "{env:" + environment_variable + "}"
+        self._header_secrets[header] = secret_name
+        return self
+
+    def with_secret_value(self, service_name: str, secret_name: str) -> HttpOperationBuilder:
+        """Add a request body property whose value is a stored secret, resolved by the kernel when the request is built.
+
+        ``secret_name`` can hold ``{key}`` as for :meth:`with_secret_header`. Only an HTTP operation can use secrets.
+        """
+        self._body_secrets[service_name] = secret_name
         return self
 
     def select_from_response(self, path: str) -> HttpOperationBuilder:
@@ -265,6 +342,7 @@ class ExternalServiceBuilder:
         self._authorization: contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization | None = (
             None
         )
+        self._managed_identity: contracts.ManagedIdentityAuthorization | None = None
         self._headers: dict[str, str] = {}
         self._options: dict[str, str] = {}
         self._host = ""
@@ -318,6 +396,7 @@ class ExternalServiceBuilder:
 
     def with_basic_auth(self, username: str, password: str) -> ExternalServiceBuilder:
         """Basic authorization for an HTTP or gRPC endpoint."""
+        self._managed_identity = None
         self._authorization = contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization(
             Value0=contracts.BasicAuthorization(Username=username, Password=password)
         )
@@ -325,6 +404,7 @@ class ExternalServiceBuilder:
 
     def with_bearer_token(self, token: str) -> ExternalServiceBuilder:
         """Bearer token authorization for an HTTP or gRPC endpoint."""
+        self._managed_identity = None
         self._authorization = contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization(
             Value1=contracts.BearerTokenAuthorization(Token=token)
         )
@@ -332,11 +412,26 @@ class ExternalServiceBuilder:
 
     def with_oauth(self, authority: str, client_id: str, client_secret: str, scope: str = "") -> ExternalServiceBuilder:
         """OAuth client credentials for an HTTP or gRPC endpoint; the kernel acquires and refreshes the token."""
+        self._managed_identity = None
         self._authorization = contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization(
             Value2=contracts.OAuthAuthorization(
                 Authority=authority, ClientId=client_id, ClientSecret=client_secret, Scope=scope
             )
         )
+        return self
+
+    def with_managed_identity(self, scope: str, client_id: str | None = None) -> ExternalServiceBuilder:
+        """Authorize with a managed or workload identity, so no secret is stored for the service.
+
+        The kernel acquires the token when the service is called, for ``scope`` such as ``api://my-service/.default``,
+        and only for an identity, scope and host the operator approved in the kernel's
+        ``ExternalServices:ManagedIdentity`` configuration; registration is refused otherwise. Leave ``client_id`` out
+        for the system-assigned identity. It replaces any other authorization of the service.
+        """
+        if not scope or not scope.strip():
+            raise ValueError("managed identity needs the scope to request a token for")
+        self._authorization = None
+        self._managed_identity = contracts.ManagedIdentityAuthorization(ClientId=client_id or "", Scope=scope)
         return self
 
     def with_header(self, key: str, value: str) -> ExternalServiceBuilder:
@@ -386,21 +481,77 @@ class ExternalServiceBuilder:
         """An HTTP operation that reads an instance back, so the previous state comes from the service."""
         return self._http_operation(name, contracts.Read, method, route, configure)
 
-    def grpc_upsert(self, name: str, method: str, key_field: str, body_field: str = "") -> ExternalServiceBuilder:
+    def http_put_upsert(
+        self, name: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """An upsert with a PUT, which is idempotent unless ``not_idempotent()`` says otherwise."""
+        return self.http_upsert(name, "PUT", route, configure)
+
+    def http_post_upsert(
+        self, name: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """An upsert with a POST, which is not idempotent unless ``idempotent()`` says the service honors the key."""
+        return self.http_upsert(name, "POST", route, configure)
+
+    def http_patch_upsert(
+        self, name: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """An upsert with a PATCH, which is not idempotent unless ``idempotent()`` says so."""
+        return self.http_upsert(name, "PATCH", route, configure)
+
+    def http_delete_remove(
+        self, name: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """A removal with a DELETE, which is idempotent unless ``not_idempotent()`` says otherwise."""
+        return self.http_remove(name, "DELETE", route, configure)
+
+    def http_post_remove(
+        self, name: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """A removal with a POST, which is not idempotent unless ``idempotent()`` says so."""
+        return self.http_remove(name, "POST", route, configure)
+
+    def http_get_read(
+        self, name: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """A read with a GET. A read is always safe to repeat."""
+        return self.http_read(name, "GET", route, configure)
+
+    def http_post_read(
+        self, name: str, route: str, configure: Callable[[HttpOperationBuilder], object] | None = None
+    ) -> ExternalServiceBuilder:
+        """A read with a POST. A read is always safe to repeat."""
+        return self.http_read(name, "POST", route, configure)
+
+    def grpc_upsert(
+        self,
+        name: str,
+        method: str,
+        key_field: str,
+        body_field: str = "",
+        *,
+        idempotency: ExternalServiceIdempotency,
+    ) -> ExternalServiceBuilder:
         """A unary gRPC method, ``package.Service/Method``, that creates or replaces an instance.
 
         The key goes in the request field ``key_field``; the read model is in ``body_field``, or is the request message
-        itself when that is empty.
+        itself when that is empty. ``idempotency`` is required: a method has no verb to imply it, and a replay can only
+        go through idempotent writes.
         """
-        return self._grpc_operation(name, contracts.Upsert, method, key_field, body_field)
+        return self._grpc_operation(name, contracts.Upsert, method, key_field, body_field, idempotency)
 
-    def grpc_remove(self, name: str, method: str, key_field: str) -> ExternalServiceBuilder:
-        """A unary gRPC method that removes the instance whose key is in the request field ``key_field``."""
-        return self._grpc_operation(name, contracts.Remove, method, key_field, "")
+    def grpc_remove(
+        self, name: str, method: str, key_field: str, *, idempotency: ExternalServiceIdempotency
+    ) -> ExternalServiceBuilder:
+        """A unary gRPC method that removes the instance whose key is in the request field ``key_field``.
+
+        ``idempotency`` is required, as for :meth:`grpc_upsert`.
+        """
+        return self._grpc_operation(name, contracts.Remove, method, key_field, "", idempotency)
 
     def grpc_read(self, name: str, method: str, key_field: str) -> ExternalServiceBuilder:
         """A unary gRPC method that reads back the instance whose key is in the request field ``key_field``."""
-        return self._grpc_operation(name, contracts.Read, method, key_field, "")
+        return self._grpc_operation(name, contracts.Read, method, key_field, "", None)
 
     def _http_operation(
         self,
@@ -429,16 +580,34 @@ class ExternalServiceBuilder:
             BodyMap=operation._body_map,
             BodyOmit=operation._body_omit,
             BodyValues=operation._body_values,
+            HeaderSecrets=operation._header_secrets,
+            BodySecrets=operation._body_secrets,
             ResponsePath=operation._response_path,
             ResponseMatch=operation._response_match,
+            Idempotency=(
+                _IDEMPOTENCY_WIRE[operation._idempotency]
+                if operation._idempotency is not None and role != contracts.Read
+                else contracts.Unspecified
+            ),
         )
         self._http_operations.add(name)
         return self
 
     def _grpc_operation(
-        self, name: str, role: int, method: str, key_field: str, body_field: str
+        self,
+        name: str,
+        role: int,
+        method: str,
+        key_field: str,
+        body_field: str,
+        idempotency: ExternalServiceIdempotency | None,
     ) -> ExternalServiceBuilder:
         self._ensure_new_operation(name)
+        if role != contracts.Read and not isinstance(idempotency, ExternalServiceIdempotency):
+            raise ValueError(
+                f"operation '{name}' needs an explicit idempotency: ExternalServiceIdempotency.IDEMPOTENT or "
+                "NOT_IDEMPOTENT, as a gRPC method has no verb to imply it"
+            )
         if not key_field or not key_field.strip():
             raise ValueError(f"operation '{name}' needs the request field the key of the instance goes in")
         self._operations[name] = contracts.ExternalServiceOperation(
@@ -446,6 +615,7 @@ class ExternalServiceBuilder:
             Method=method,
             KeyField=key_field,
             BodyField=body_field,
+            Idempotency=_IDEMPOTENCY_WIRE[idempotency] if idempotency is not None else contracts.Unspecified,
         )
         self._grpc_operations.add(name)
         return self
@@ -509,7 +679,10 @@ class ExternalServiceBuilder:
             endpoint = contracts.ExternalServiceEndpoint(
                 Type=cast(contracts.ExternalServiceEndpointType, self._type),
                 Http=contracts.HttpEndpointConfiguration(
-                    Url=self._url, Authorization=self._authorization, Headers=self._headers
+                    Url=self._url,
+                    Authorization=self._authorization,
+                    ManagedIdentity=self._managed_identity,
+                    Headers=self._headers,
                 ),
                 Schema=(
                     contracts.GrpcSchema(Source=contracts.Descriptor, FileDescriptorSet=self._grpc_descriptor_set)

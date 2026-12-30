@@ -236,3 +236,26 @@ def test_a_capture_with_an_id_that_is_not_a_guid_is_refused_when_it_is_declared(
 
 def test_artifacts_without_captures_default_to_none() -> None:
     assert Artifacts().captures == ()
+
+
+PAGED = """capture Customers
+  source api
+    api CustomersApi
+    route /customers
+    poll 5m
+    response data.items
+    paging token meta.cursor as after
+    pages 20
+  key id
+  append CustomerChanged
+    when status
+    status = $.status
+"""
+
+
+async def test_the_response_and_paging_settings_travel_in_the_declaration_text() -> None:
+    captures, stub = _kernel()
+
+    await captures.register(CAPTURE_ID, PAGED)
+
+    assert stub.SaveCapture.await_args.args[0].Declaration == PAGED

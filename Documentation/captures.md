@@ -43,6 +43,39 @@ same declaration is left alone, and started if it should run and is not. The ker
 so one whose declaration changed is stopped, saved and started again. A declaration the kernel rejects is logged with
 its line and column, and does not stop the rest of the registration.
 
+## Wrapped lists and paging
+
+This client declares a capture as CDL text, so the response and paging settings of an API source are the `response`,
+`paging` and `pages` lines of the declaration. There is no fluent source builder, nor attribute, to mirror: the .NET
+`SelectFromResponse`, `PagedBy...` and `MaxPages` are these lines.
+
+```python
+@capture(
+    "5d9c3a54-3e1e-4b8f-a0c8-1f6c2b9d7e10",
+    """
+    capture CustomerCapture
+      source api
+        api CustomersApi
+        route /customers
+        poll 5m
+        response data.items
+        paging token meta.cursor as after
+        pages 20
+      key id
+      append CustomerChanged
+        when status
+        status = $.status
+    """,
+)
+class CustomerCapture: ...
+```
+
+`response` is the dot-separated path to the list in an enveloped response. `paging` is `url <path>` (the next page's URL),
+`token <path> as <parameter>` (a next-page token sent as a query parameter) or `link` (the `rel="next"` target of the
+`Link` header). `pages` is the most pages to follow, up to the kernel's `Captures:MaximumPages`; reaching it with pages
+remaining fails the poll. They apply to HTTP external services. The client sends the text unchanged and the kernel
+validates it, so `validate` reports a mistake in them with its line and column.
+
 ## Managing captures
 
 `event_store.captures` is the whole surface, for declarations that come from somewhere else, such as an editor or
