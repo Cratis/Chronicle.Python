@@ -154,12 +154,9 @@ proves the replay policy: `DISALLOWED` makes the observer not replayable, a deri
 idempotent is not replayable while the same `POST` stated `idempotent()` is, and `ALLOWED` over a non-idempotent `POST`
 or gRPC write is refused with the kernel's message.
 
-The idempotency specs need a kernel that has per-operation idempotency, which is later than the pinned
-`cratis/chronicle:19.281.0-development` image the CI job uses; move the image digest in `.github/workflows/build.yml` and
-the contracts pin in `pyproject.toml` forward together with the kernel release that carries it. To run them before then,
-build the kernel from the Chronicle source that has the feature, run it on port 35000 (for example
-`dotnet run --project Source/Kernel/Server` with a MongoDB replica set on `localhost:27017`), and point the specs at
-the host with `CHRONICLE_TEST_HOST_ADDRESS=localhost`.
+The idempotency, secret store, managed identity and capture paging features need Chronicle 19.283.0 or later. The CI job
+uses the `cratis/chronicle:19.283.0-development` image, pinned by digest in `.github/workflows/build.yml`, together with
+the contracts pin in `pyproject.toml`; move both forward together.
 
 A kernel in a container must reach the host: start it with
 `docker run --add-host host.docker.internal:host-gateway -p 35000:35000 cratis/chronicle:<version>-development`

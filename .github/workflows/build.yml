@@ -72,7 +72,7 @@ jobs:
     services:
       chronicle:
         # Pinned by digest; move it forward with the contracts the client is installed with.
-        image: cratis/chronicle:19.281.0-development@sha256:c58ee3929761fb63a06ed40a216ace78a226c64eaaa8917004f38315c0d35fd6
+        image: cratis/chronicle:19.283.0-development@sha256:9436e5e5a71dac496dbcc44af1dd25fa93728fd02fc9c131b61b6dc3807cc0d7
         ports:
           - 35000:35000
         # The external service sink specs host a service on the runner that the kernel calls by this name.

@@ -31,7 +31,7 @@ recreated by hand here; a wrong or missing contract is fixed in the Chronicle re
 repository:
 
 ```text
-cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.281.0#subdirectory=Source/Clients/Python
+cratis-chronicle-contracts @ git+https://github.com/Cratis/Chronicle@v19.283.0#subdirectory=Source/Clients/Python
 ```
 
 The generated modules are not committed in Chronicle; the package's build hook (`hatch_build.py`) runs its
@@ -115,8 +115,8 @@ A default that has no JSON form, such as `nan` or an arbitrary Python object, is
 The kernel [does not apply these proposals on first registration][first-registration];
 it [applies them to additions to a stored generation][added-default].
 
-[first-registration]: https://github.com/Cratis/Chronicle/blob/v19.281.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L23-L28
-[added-default]: https://github.com/Cratis/Chronicle/blob/v19.281.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L39-L48
+[first-registration]: https://github.com/Cratis/Chronicle/blob/v19.283.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L23-L28
+[added-default]: https://github.com/Cratis/Chronicle/blob/v19.283.0/Source/Kernel/Core/EventTypes/EventTypeRegistrationSchema.cs#L39-L48
 
 ## Observation protocol
 
