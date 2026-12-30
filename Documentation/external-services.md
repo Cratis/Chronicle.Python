@@ -128,7 +128,7 @@ await event_store.external_services.register(
                 operation.with_patch_body()
                 .rename_property("display_name", "DisplayName")
                 .omit_property("Id")
-                .with_environment_value("password", "MEMBER_PASSWORD")
+                .with_secret_value("password", "member-password")
             ),
         )
         .http_read(
@@ -141,9 +141,9 @@ await event_store.external_services.register(
 )
 ```
 
-`with_merge_patch_body()` sends a JSON Merge Patch, and `with_value` adds a fixed value. `with_environment_value` names an
-environment variable of the Chronicle server that the value is read from when the request is built, so a secret is
-never stored in the registration or an event. A patch is computed from what differs between the state the service
+`with_merge_patch_body()` sends a JSON Merge Patch, and `with_value` adds a fixed value. `with_secret_value` takes the
+value from a [stored secret](#stored-secrets) instead, so a secret is never stored in the registration or an event. A
+patch is computed from what differs between the state the service
 holds and the desired state, over the top level properties. See the
 [external service sink](https://www.cratis.io/chronicle/sinks/external-service/) for what the kernel does with them.
 
@@ -190,7 +190,63 @@ with external service sinks.
 
 `with_basic_auth`, `with_bearer_token` and `with_oauth` (authority, client id, client secret and an optional scope)
 apply to HTTP and gRPC endpoints. The kernel acquires and refreshes OAuth tokens. A later call replaces an earlier
-choice.
+choice. The kernel encrypts these credentials at rest with its encryption certificate, and never returns them when
+services are read back.
+
+`with_managed_identity(scope, client_id=None)` stores no secret at all: the kernel acquires the token with its own
+managed or workload identity when the service is called, for the scope you name. Leave `client_id` out for the
+system-assigned identity. It is accepted only for an identity, scope and host the operator approved in the kernel's
+`ExternalServices:ManagedIdentity` configuration, and it replaces any other authorization:
+
+```python
+await event_store.external_services.register(
+    "OrdersApi",
+    lambda builder: builder.http("https://orders.example.com").with_managed_identity(
+        "api://<orders-application-id>/.default"
+    ),
+)
+```
+
+Registering needs a kernel with managed identity authorization.
+
+## Stored secrets
+
+`event_store.secrets` is a write-only store of values the kernel keeps for you. `set(name, value, scope)` stores one,
+`remove(name, scope)` deletes it (and says whether it existed) and `list()` returns names, scopes and modification time:
+there is no way to read a value back. The scope is `SecretScope.EVENT_STORE` (the default, visible to every namespace of
+the store), `SecretScope.NAMESPACE` (the namespace of the event store object you set it through, which takes precedence)
+or `SecretScope.GLOBAL` (every event store; setting it needs an administrator).
+
+```python
+await event_store.secrets.set("orders-api-key", api_key)
+await event_store.secrets.set("orders-api-key", tenant_key, SecretScope.NAMESPACE)
+```
+
+An HTTP operation refers to a stored secret by name with `with_secret_header(header, secret_name)` and
+`with_secret_value(property, secret_name)`; the kernel resolves it when it builds the request. The name can hold `{key}`,
+or a placeholder for a part of a composite key, so each instance gets its own secret. Store the secret before registering
+the service: a plain name that is stored in no scope the event store sees is refused at registration. gRPC operations
+cannot use stored secrets. The earlier `with_environment_value` (a value read from the kernel's environment) is removed,
+and the kernel refuses `{env:NAME}`; use a stored secret instead.
+
+```python
+await event_store.external_services.register(
+    "OrdersApi",
+    lambda builder: (
+        builder.http("https://orders.example.com")
+        .allow_writes()
+        .http_put_upsert(
+            "PutOrder",
+            "/orders/{key}",
+            lambda operation: (
+                operation.with_secret_header("X-Api-Key", "orders-api-key")
+                .with_secret_header("X-Customer-Token", "customer-{key}-token")
+                .with_secret_value("client_secret", "orders-client-secret")
+            ),
+        )
+    ),
+)
+```
 
 ## Database services
 
