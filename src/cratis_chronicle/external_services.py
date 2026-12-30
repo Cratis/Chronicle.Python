@@ -66,7 +66,7 @@ instance is::
         lambda operation: operation.with_patch_body()
         .rename_property("display_name", "DisplayName")
         .omit_property("Id")
-        .with_environment_value("password", "MEMBER_PASSWORD"),
+        .with_secret_value("password", "member-password"),
     ).http_read(
         "ListMembers",
         "GET",
@@ -239,6 +239,8 @@ class HttpOperationBuilder:
         self._body_map: dict[str, str] = {}
         self._body_omit: list[str] = []
         self._body_values: dict[str, str] = {}
+        self._header_secrets: dict[str, str] = {}
+        self._body_secrets: dict[str, str] = {}
         self._response_path = ""
         self._response_match: dict[str, str] = {}
         self._idempotency: ExternalServiceIdempotency | None = None
@@ -298,12 +300,22 @@ class HttpOperationBuilder:
         self._body_values[service_name] = value
         return self
 
-    def with_environment_value(self, service_name: str, environment_variable: str) -> HttpOperationBuilder:
-        """Add a property whose value the kernel reads from its environment variable when the request is built.
+    def with_secret_header(self, header: str, secret_name: str) -> HttpOperationBuilder:
+        """Send a header whose value is a stored secret, resolved by the kernel when the request is built.
 
-        The secret is neither stored in the registration nor recorded in an event.
+        The secret is stored with ``event_store.secrets.set`` and never travels with the registration. ``secret_name``
+        can hold ``{key}``, or a placeholder for a part of a composite key, so each instance is written with its own
+        secret (``customer-{key}-token``).
         """
-        self._body_values[service_name] = "{env:" + environment_variable + "}"
+        self._header_secrets[header] = secret_name
+        return self
+
+    def with_secret_value(self, service_name: str, secret_name: str) -> HttpOperationBuilder:
+        """Add a request body property whose value is a stored secret, resolved by the kernel when the request is built.
+
+        ``secret_name`` can hold ``{key}`` as for :meth:`with_secret_header`. Only an HTTP operation can use secrets.
+        """
+        self._body_secrets[service_name] = secret_name
         return self
 
     def select_from_response(self, path: str) -> HttpOperationBuilder:
@@ -330,6 +342,7 @@ class ExternalServiceBuilder:
         self._authorization: contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization | None = (
             None
         )
+        self._managed_identity: contracts.ManagedIdentityAuthorization | None = None
         self._headers: dict[str, str] = {}
         self._options: dict[str, str] = {}
         self._host = ""
@@ -383,6 +396,7 @@ class ExternalServiceBuilder:
 
     def with_basic_auth(self, username: str, password: str) -> ExternalServiceBuilder:
         """Basic authorization for an HTTP or gRPC endpoint."""
+        self._managed_identity = None
         self._authorization = contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization(
             Value0=contracts.BasicAuthorization(Username=username, Password=password)
         )
@@ -390,6 +404,7 @@ class ExternalServiceBuilder:
 
     def with_bearer_token(self, token: str) -> ExternalServiceBuilder:
         """Bearer token authorization for an HTTP or gRPC endpoint."""
+        self._managed_identity = None
         self._authorization = contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization(
             Value1=contracts.BearerTokenAuthorization(Token=token)
         )
@@ -397,11 +412,26 @@ class ExternalServiceBuilder:
 
     def with_oauth(self, authority: str, client_id: str, client_secret: str, scope: str = "") -> ExternalServiceBuilder:
         """OAuth client credentials for an HTTP or gRPC endpoint; the kernel acquires and refreshes the token."""
+        self._managed_identity = None
         self._authorization = contracts.OneOf_BasicAuthorization_BearerTokenAuthorization_OAuthAuthorization(
             Value2=contracts.OAuthAuthorization(
                 Authority=authority, ClientId=client_id, ClientSecret=client_secret, Scope=scope
             )
         )
+        return self
+
+    def with_managed_identity(self, scope: str, client_id: str | None = None) -> ExternalServiceBuilder:
+        """Authorize with a managed or workload identity, so no secret is stored for the service.
+
+        The kernel acquires the token when the service is called, for ``scope`` such as ``api://my-service/.default``,
+        and only for an identity, scope and host the operator approved in the kernel's
+        ``ExternalServices:ManagedIdentity`` configuration; registration is refused otherwise. Leave ``client_id`` out
+        for the system-assigned identity. It replaces any other authorization of the service.
+        """
+        if not scope or not scope.strip():
+            raise ValueError("managed identity needs the scope to request a token for")
+        self._authorization = None
+        self._managed_identity = contracts.ManagedIdentityAuthorization(ClientId=client_id or "", Scope=scope)
         return self
 
     def with_header(self, key: str, value: str) -> ExternalServiceBuilder:
@@ -550,6 +580,8 @@ class ExternalServiceBuilder:
             BodyMap=operation._body_map,
             BodyOmit=operation._body_omit,
             BodyValues=operation._body_values,
+            HeaderSecrets=operation._header_secrets,
+            BodySecrets=operation._body_secrets,
             ResponsePath=operation._response_path,
             ResponseMatch=operation._response_match,
             Idempotency=(
@@ -647,7 +679,10 @@ class ExternalServiceBuilder:
             endpoint = contracts.ExternalServiceEndpoint(
                 Type=cast(contracts.ExternalServiceEndpointType, self._type),
                 Http=contracts.HttpEndpointConfiguration(
-                    Url=self._url, Authorization=self._authorization, Headers=self._headers
+                    Url=self._url,
+                    Authorization=self._authorization,
+                    ManagedIdentity=self._managed_identity,
+                    Headers=self._headers,
                 ),
                 Schema=(
                     contracts.GrpcSchema(Source=contracts.Descriptor, FileDescriptorSet=self._grpc_descriptor_set)

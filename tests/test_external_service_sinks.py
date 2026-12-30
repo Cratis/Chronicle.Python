@@ -543,7 +543,7 @@ def test_an_operation_shapes_the_request_and_selects_the_instance() -> None:
                 .rename_property("display_name", "DisplayName")
                 .omit_property("Id")
                 .with_value("source", "chronicle")
-                .with_environment_value("password", "MEMBER_PASSWORD")
+                .with_secret_value("password", "member-password")
             ),
         )
         .http_read(
@@ -560,7 +560,8 @@ def test_an_operation_shapes_the_request_and_selects_the_instance() -> None:
     assert patch.Body == contracts.Patch
     assert dict(patch.BodyMap) == {"display_name": "DisplayName"}
     assert list(patch.BodyOmit) == ["Id"]
-    assert dict(patch.BodyValues) == {"source": "chronicle", "password": "{env:MEMBER_PASSWORD}"}
+    assert dict(patch.BodyValues) == {"source": "chronicle"}
+    assert dict(patch.BodySecrets) == {"password": "member-password"}
     assert listing.ResponsePath == "items"
     assert dict(listing.ResponseMatch) == {"id": "{member}"}
 

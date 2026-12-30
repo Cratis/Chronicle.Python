@@ -148,6 +148,7 @@ from .scheduled_appends import (
     ScheduleResult,
     ScheduleStatus,
 )
+from .secrets import SecretDescription, SecretScope
 from .tags import NamedTag, tag
 from .telemetry import WellKnownTelemetryNames
 from .tls import TlsTrust, is_loopback_host, resolve_tls_trust
@@ -308,6 +309,8 @@ __all__ = [
     "CancelStatus",
     "ScheduleResult",
     "ScheduledAppend",
+    "SecretDescription",
+    "SecretScope",
     "ScheduledAppendsNotSupportedError",
     "ScheduledEvent",
     "ScheduledAppendState",

@@ -25,6 +25,7 @@ from .projections import Projections, projection_descriptor_of
 from .reactors import Reactors
 from .read_models import ReadModels
 from .reducers import Reducers
+from .secrets import Secrets
 
 if TYPE_CHECKING:
     from .branches import ScopeOpener
@@ -74,6 +75,7 @@ class EventStore:
         self.constraints = Constraints(connection, name)
         self.external_services = ExternalServices(connection, name)
         self.captures = Captures(connection, name, namespace)
+        self.secrets = Secrets(connection, name, namespace)
         self.event_log = EventLog(
             connection, self.event_types, name, namespace, event_sources=self.event_sources, branches=self.branches
         )
