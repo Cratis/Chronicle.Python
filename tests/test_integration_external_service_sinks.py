@@ -29,6 +29,7 @@ from cratis_chronicle import (
     ChronicleClient,
     EventStore,
     ExternalServiceBuilder,
+    ExternalServiceIdempotency,
     ExternalServiceReplay,
     ProjectionBuilder,
     correlation,
@@ -75,7 +76,7 @@ class Recorder:
             return [call for call in self.calls if call.verb == verb and key in call.target]
 
 
-# ---- the HTTP service: PUT, DELETE and GET /customers/{key} ----
+# ---- the HTTP service: PUT, POST, DELETE and GET /customers/{key} ----
 
 
 def _http_handler(recorder: Recorder) -> type[BaseHTTPRequestHandler]:
@@ -88,7 +89,7 @@ def _http_handler(recorder: Recorder) -> type[BaseHTTPRequestHandler]:
             key = self.path.rsplit("/", 1)[-1]
             status, payload = 204, b""
             with recorder.lock:
-                if self.command == "PUT":
+                if self.command in ("PUT", "POST"):
                     recorder.stored[key] = body or {}
                 elif self.command == "DELETE":
                     recorder.stored.pop(key, None)
@@ -104,7 +105,7 @@ def _http_handler(recorder: Recorder) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(payload)
 
-        do_PUT = do_DELETE = do_GET = _handle
+        do_PUT = do_POST = do_DELETE = do_GET = _handle
 
         def log_message(self, format: str, *args: object) -> None:
             pass
@@ -249,13 +250,33 @@ def _configure_http(url: str) -> Callable[[ExternalServiceBuilder], object]:
     )
 
 
+def _configure_http_post(url: str, *, idempotent: bool) -> Callable[[ExternalServiceBuilder], object]:
+    # A POST is not idempotent unless the operation says the service honors the idempotency key.
+    return lambda builder: (
+        builder.http(url)
+        .allow_writes()
+        .http_post_upsert(
+            "PostCustomer", "/customers/{key}", (lambda operation: operation.idempotent()) if idempotent else None
+        )
+        .http_get_read("GetCustomer", "/customers/{key}", lambda operation: operation.without_body())
+    )
+
+
 def _configure_grpc(url: str) -> Callable[[ExternalServiceBuilder], object]:
     return lambda builder: (
         builder.grpc(url)
         .with_grpc_descriptor_set(_ledger_descriptor_set())
         .allow_writes()
-        .grpc_upsert("PutCustomer", "ledger.Customers/Put", "customer_id", "customer")
-        .grpc_remove("DeleteCustomer", "ledger.Customers/Close", "customer_id")
+        .grpc_upsert(
+            "PutCustomer",
+            "ledger.Customers/Put",
+            "customer_id",
+            "customer",
+            idempotency=ExternalServiceIdempotency.IDEMPOTENT,
+        )
+        .grpc_remove(
+            "DeleteCustomer", "ledger.Customers/Close", "customer_id", idempotency=ExternalServiceIdempotency.IDEMPOTENT
+        )
         .grpc_read("GetCustomer", "ledger.Customers/Get", "customer_id")
     )
 
@@ -354,6 +375,61 @@ class NotReplayableReducedCustomerReducer:
         self, event: CustomerRenamed, current: NotReplayableReducedCustomer | None
     ) -> NotReplayableReducedCustomer:
         return NotReplayableReducedCustomer(event.name)
+
+
+@external_service_sink("HttpCustomers", upsert="PostCustomer", read="GetCustomer")
+@read_model(id="it-post-derived-customer")
+@dataclass
+class PostDerivedCustomerSink:
+    name: str = ""
+
+
+@projection(PostDerivedCustomerSink, id="it-post-derived-customer-projection")
+class PostDerivedCustomerProjection:
+    def define(self, builder: ProjectionBuilder) -> None:
+        builder.from_(CustomerRenamed).set("name")
+
+
+@external_service_sink("HttpCustomers", upsert="PostCustomer", read="GetCustomer", replay=ExternalServiceReplay.ALLOWED)
+@read_model(id="it-post-allowed-customer")
+@dataclass
+class PostAllowedCustomer:
+    name: str = ""
+
+
+@projection(PostAllowedCustomer, id="it-post-allowed-customer-projection")
+class PostAllowedCustomerProjection:
+    def define(self, builder: ProjectionBuilder) -> None:
+        builder.from_(CustomerRenamed).set("name")
+
+
+@external_service_sink("GrpcCustomers", upsert="PutCustomer", read="GetCustomer", replay=ExternalServiceReplay.ALLOWED)
+@read_model(id="it-grpc-not-idempotent-customer")
+@dataclass
+class GrpcNotIdempotentCustomer:
+    name: str = ""
+
+
+@projection(GrpcNotIdempotentCustomer, id="it-grpc-not-idempotent-customer-projection")
+class GrpcNotIdempotentCustomerProjection:
+    def define(self, builder: ProjectionBuilder) -> None:
+        builder.from_(CustomerRenamed).set("name")
+
+
+def _configure_grpc_not_idempotent(url: str) -> Callable[[ExternalServiceBuilder], object]:
+    return lambda builder: (
+        builder.grpc(url)
+        .with_grpc_descriptor_set(_ledger_descriptor_set())
+        .allow_writes()
+        .grpc_upsert(
+            "PutCustomer",
+            "ledger.Customers/Put",
+            "customer_id",
+            "customer",
+            idempotency=ExternalServiceIdempotency.NOT_IDEMPOTENT,
+        )
+        .grpc_read("GetCustomer", "ledger.Customers/Get", "customer_id")
+    )
 
 
 async def _eventually(read: Callable[[], T], accept: Callable[[T], bool], timeout: float = 30.0) -> T:
@@ -509,5 +585,72 @@ async def test_a_read_model_is_refused_until_its_external_service_is_registered(
     try:
         with pytest.raises(grpc.aio.AioRpcError, match="no external service named 'HttpCustomers'"):
             await client.get_event_store(_store_name())
+    finally:
+        await client.close()
+
+
+async def test_replay_allowed_over_a_post_that_is_not_idempotent_is_refused_with_the_kernel_message(
+    http_service: tuple[str, Recorder],
+) -> None:
+    url, _ = http_service
+    client = await _client(
+        [CustomerRenamed, PostAllowedCustomerProjection],
+        {"HttpCustomers": _configure_http_post(url, idempotent=False)},
+    )
+    try:
+        with pytest.raises(grpc.aio.AioRpcError, match=r"replay is allowed.*'PostCustomer'.*not idempotent") as refused:
+            await client.get_event_store(_store_name())
+        assert refused.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+    finally:
+        await client.close()
+
+
+async def test_replay_allowed_over_a_grpc_write_stated_not_idempotent_is_refused(
+    grpc_service: tuple[str, Recorder],
+) -> None:
+    url, _ = grpc_service
+    client = await _client(
+        [CustomerRenamed, GrpcNotIdempotentCustomerProjection], {"GrpcCustomers": _configure_grpc_not_idempotent(url)}
+    )
+    try:
+        with pytest.raises(grpc.aio.AioRpcError, match=r"replay is allowed.*'PutCustomer'.*declared not idempotent"):
+            await client.get_event_store(_store_name())
+    finally:
+        await client.close()
+
+
+async def test_a_derived_replay_over_a_post_that_is_not_idempotent_makes_the_observer_not_replayable(
+    http_service: tuple[str, Recorder],
+) -> None:
+    url, recorder = http_service
+    key = str(uuid.uuid4())
+    observer_id = "it-post-derived-customer-projection"
+    client = await _client(
+        [CustomerRenamed, PostDerivedCustomerProjection], {"HttpCustomers": _configure_http_post(url, idempotent=False)}
+    )
+    try:
+        store = await client.get_event_store(_store_name())
+        appended = await store.event_log.append(key, CustomerRenamed("Ada"))
+        appended.raise_if_failed()
+        await _processed(store, observer_id, appended.sequence_number)
+        (post,) = await _eventually(lambda: recorder.for_key(key, "POST"), lambda calls: len(calls) == 1)
+        assert post.body == {"name": "Ada"}
+
+        assert not (await store.observers.get_state(observer_id)).is_replayable
+        assert await store.observers.replay(observer_id) is None
+    finally:
+        await client.close()
+
+
+async def test_a_post_stated_idempotent_leaves_a_derived_replay_replayable(http_service: tuple[str, Recorder]) -> None:
+    url, _ = http_service
+    observer_id = "it-post-derived-customer-projection"
+    client = await _client(
+        [CustomerRenamed, PostDerivedCustomerProjection], {"HttpCustomers": _configure_http_post(url, idempotent=True)}
+    )
+    try:
+        store = await client.get_event_store(_store_name())
+        assert (await store.observers.get_state(observer_id)).is_replayable
+        assert await store.observers.replay(observer_id) is not None
     finally:
         await client.close()
