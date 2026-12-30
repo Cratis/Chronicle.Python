@@ -15,6 +15,7 @@ from cratis_chronicle_contracts import observation_reducers_pb2, projections_pb2
 from cratis_chronicle import (
     EventStore,
     ExternalServiceBuilder,
+    ExternalServiceIdempotency,
     ExternalServiceReplay,
     ExternalServiceSinkTarget,
     ProjectionBuilder,
@@ -76,8 +77,12 @@ def test_grpc_operations_carry_role_method_and_field_mapping() -> None:
     endpoint = (
         _grpc()
         .allow_writes()
-        .grpc_upsert("Put", "ledger.Accounts/Put", "account_id", "account")
-        .grpc_remove("Close", "ledger.Accounts/Close", "account_id")
+        .grpc_upsert(
+            "Put", "ledger.Accounts/Put", "account_id", "account", idempotency=ExternalServiceIdempotency.IDEMPOTENT
+        )
+        .grpc_remove(
+            "Close", "ledger.Accounts/Close", "account_id", idempotency=ExternalServiceIdempotency.NOT_IDEMPOTENT
+        )
         .grpc_read("Get", "ledger.Accounts/Get", "account_id")
         ._contract("ledger")
         .Endpoint
@@ -90,6 +95,85 @@ def test_grpc_operations_carry_role_method_and_field_mapping() -> None:
     assert operations["Close"].Role == contracts.Remove
     assert (operations["Get"].Role, operations["Get"].BodyField) == (contracts.Read, "")
     assert operations["Get"].Route == ""
+
+
+@pytest.mark.parametrize(
+    ("declare", "verb", "role"),
+    [
+        (lambda b: b.http_put_upsert("Op", "/c/{key}"), "PUT", contracts.Upsert),
+        (lambda b: b.http_post_upsert("Op", "/c/{key}"), "POST", contracts.Upsert),
+        (lambda b: b.http_patch_upsert("Op", "/c/{key}"), "PATCH", contracts.Upsert),
+        (lambda b: b.http_delete_remove("Op", "/c/{key}"), "DELETE", contracts.Remove),
+        (lambda b: b.http_post_remove("Op", "/c/{key}"), "POST", contracts.Remove),
+        (lambda b: b.http_get_read("Op", "/c/{key}"), "GET", contracts.Read),
+        (lambda b: b.http_post_read("Op", "/c/{key}"), "POST", contracts.Read),
+    ],
+)
+def test_a_typed_verb_builder_declares_its_verb_and_role_and_leaves_idempotency_to_the_verb(
+    declare,
+    verb: str,
+    role: int,  # type: ignore[no-untyped-def]
+) -> None:
+    operation = declare(_http())._contract("svc").Endpoint.Writes.Operations["Op"]
+
+    assert (operation.Method, operation.Role) == (verb, role)
+    assert operation.Idempotency == contracts.Unspecified
+
+
+def test_an_http_operation_states_its_idempotency_overriding_the_verb() -> None:
+    operations = (
+        _http()
+        .http_post_upsert("Post", "/c/{key}", lambda operation: operation.idempotent())
+        .http_put_upsert("Put", "/c/{key}", lambda operation: operation.not_idempotent())
+        .http_delete_remove("Delete", "/c/{key}", lambda operation: operation.idempotent().not_idempotent())
+        ._contract("svc")
+        .Endpoint.Writes.Operations
+    )
+
+    assert operations["Post"].Idempotency == contracts.Idempotent
+    assert operations["Put"].Idempotency == contracts.NotIdempotent
+    assert operations["Delete"].Idempotency == contracts.NotIdempotent
+
+
+def test_a_read_carries_no_idempotency_even_when_one_is_stated() -> None:
+    operation = (
+        _http()
+        .http_get_read("Get", "/c/{key}", lambda operation: operation.idempotent())
+        ._contract("svc")
+        .Endpoint.Writes.Operations["Get"]
+    )
+
+    assert operation.Idempotency == contracts.Unspecified
+
+
+def test_the_generic_http_methods_still_work_and_leave_idempotency_to_the_verb() -> None:
+    operation = _http().http_upsert("Put", "PUT", "/c/{key}")._contract("svc").Endpoint.Writes.Operations["Put"]
+
+    assert operation.Idempotency == contracts.Unspecified
+
+
+def test_a_grpc_write_carries_the_idempotency_it_states() -> None:
+    operations = (
+        _grpc()
+        .grpc_upsert("Put", "ledger.Accounts/Put", "id", idempotency=ExternalServiceIdempotency.IDEMPOTENT)
+        .grpc_remove("Close", "ledger.Accounts/Close", "id", idempotency=ExternalServiceIdempotency.NOT_IDEMPOTENT)
+        .grpc_read("Get", "ledger.Accounts/Get", "id")
+        ._contract("ledger")
+        .Endpoint.Writes.Operations
+    )
+
+    assert operations["Put"].Idempotency == contracts.Idempotent
+    assert operations["Close"].Idempotency == contracts.NotIdempotent
+    assert operations["Get"].Idempotency == contracts.Unspecified
+
+
+def test_a_grpc_write_without_an_idempotency_is_refused() -> None:
+    with pytest.raises(TypeError, match="idempotency"):
+        _grpc().grpc_upsert("Put", "ledger.Accounts/Put", "id")  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="idempotency"):
+        _grpc().grpc_remove("Close", "ledger.Accounts/Close", "id")  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="needs an explicit idempotency"):
+        _grpc().grpc_upsert("Put", "ledger.Accounts/Put", "id", idempotency=None)  # type: ignore[arg-type]
 
 
 def test_operations_without_allow_writes_are_sent_with_writes_not_allowed() -> None:
@@ -107,7 +191,12 @@ def test_operations_without_allow_writes_are_sent_with_writes_not_allowed() -> N
         (lambda b: b.http_upsert("Put", "PUT", "https://other.example.com/c/{key}"), "must be relative"),
         (lambda b: b.http_upsert("Put", "PUT", "/c/{key}").http_read("Put", "GET", "/c/{key}"), "declared twice"),
         (lambda b: b.http_upsert(" ", "PUT", "/c/{key}"), "needs a name"),
-        (lambda b: b.grpc_upsert("Put", "ledger.Accounts/Put", "id"), "declares gRPC operations"),
+        (
+            lambda b: b.grpc_upsert(
+                "Put", "ledger.Accounts/Put", "id", idempotency=ExternalServiceIdempotency.IDEMPOTENT
+            ),
+            "declares gRPC operations",
+        ),
     ],
 )
 def test_an_invalid_http_service_is_refused_when_built(declare, message: str) -> None:  # type: ignore[no-untyped-def]
@@ -120,9 +209,18 @@ def test_an_invalid_http_service_is_refused_when_built(declare, message: str) ->
 @pytest.mark.parametrize(
     ("declare", "message"),
     [
-        (lambda b: b.grpc_upsert("Put", "Put", "id"), r"must be 'package.Service/Method'"),
-        (lambda b: b.grpc_upsert("Put", "a.B/C/D", "id"), r"must be 'package.Service/Method'"),
-        (lambda b: b.grpc_upsert("Put", "a.B/C", ""), "needs the request field"),
+        (
+            lambda b: b.grpc_upsert("Put", "Put", "id", idempotency=ExternalServiceIdempotency.IDEMPOTENT),
+            r"must be 'package.Service/Method'",
+        ),
+        (
+            lambda b: b.grpc_upsert("Put", "a.B/C/D", "id", idempotency=ExternalServiceIdempotency.IDEMPOTENT),
+            r"must be 'package.Service/Method'",
+        ),
+        (
+            lambda b: b.grpc_upsert("Put", "a.B/C", "", idempotency=ExternalServiceIdempotency.IDEMPOTENT),
+            "needs the request field",
+        ),
         (lambda b: b.http_upsert("Put", "PUT", "/c/{key}"), "declares HTTP operations"),
     ],
 )
@@ -169,7 +267,7 @@ def test_the_sink_names_the_service_its_operations_and_replay() -> None:
 
     assert sink is not None
     assert (sink.service, sink.upsert, sink.read, sink.remove) == ("CustomersApi", "Put", "Get", "Delete")
-    assert sink.replay == ExternalServiceReplay.ALLOWED
+    assert sink.replay == ExternalServiceReplay.DERIVED
 
 
 def test_a_read_model_without_the_sink_is_stored_in_chronicle() -> None:
@@ -315,7 +413,7 @@ async def test_a_reduced_read_model_registers_with_the_external_service_sink(
     assert definition.ObserverType == readmodels_pb2.Reducer
 
 
-async def test_replay_is_allowed_unless_the_sink_says_otherwise(session: tuple[EventStore, SimpleNamespace]) -> None:
+async def test_replay_is_derived_unless_the_sink_says_otherwise(session: tuple[EventStore, SimpleNamespace]) -> None:
     store, stub = session
 
     @external_service_sink("CustomersApi", upsert="Put", read="Get")
@@ -326,8 +424,48 @@ async def test_replay_is_allowed_unless_the_sink_says_otherwise(session: tuple[E
     await store.read_models.register(Allowed)
 
     (definition,) = stub.RegisterMany.call_args.args[0].ReadModels
-    assert definition.Sink.ExternalService.Replay == readmodels_pb2.ExternalServiceReplay.Value("Allowed")
+    assert definition.Sink.ExternalService.Replay == readmodels_pb2.ExternalServiceReplay.Value("Derived")
     assert definition.Sink.ExternalService.Remove == ""
+
+
+@pytest.mark.parametrize(
+    ("replay", "wire"),
+    [
+        (ExternalServiceReplay.ALLOWED, "Allowed"),
+        (ExternalServiceReplay.DISALLOWED, "Disallowed"),
+        (ExternalServiceReplay.DERIVED, "Derived"),
+    ],
+)
+async def test_the_replay_policy_is_sent_as_stated(
+    session: tuple[EventStore, SimpleNamespace], replay: ExternalServiceReplay, wire: str
+) -> None:
+    store, stub = session
+
+    @external_service_sink("CustomersApi", upsert="Put", read="Get", replay=replay)
+    @dataclass
+    class Stated:
+        name: str = ""
+
+    await store.read_models.register(Stated)
+
+    (definition,) = stub.RegisterMany.call_args.args[0].ReadModels
+    assert definition.Sink.ExternalService.Replay == readmodels_pb2.ExternalServiceReplay.Value(wire)
+
+
+async def test_the_kernel_refusal_of_replay_over_a_non_idempotent_write_is_surfaced_with_its_message(
+    session: tuple[EventStore, SimpleNamespace],
+) -> None:
+    store, stub = session
+    refusal = "replay is allowed, but the operation 'Post' is not idempotent; mark it idempotent or declare replay none"
+    stub.RegisterMany.side_effect = RuntimeError(refusal)
+
+    @external_service_sink("CustomersApi", upsert="Post", read="Get", replay=ExternalServiceReplay.ALLOWED)
+    @dataclass
+    class Refused:
+        name: str = ""
+
+    with pytest.raises(RuntimeError, match="operation 'Post' is not idempotent"):
+        await store.read_models.register(Refused)
 
 
 async def test_a_passive_read_model_cannot_be_stored_in_an_external_service(

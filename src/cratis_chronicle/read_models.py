@@ -30,7 +30,7 @@ from .errors import ChronicleConnectionError, InvalidArtifactError
 from .event_sequences import EVENT_LOG, deserialize_event, event_context_from_contract
 from .event_types import EventTypes
 from .events import AppendedEvent
-from .external_services import EXTERNAL_SERVICE_SINK, ExternalServiceReplay, external_service_sink_of
+from .external_services import EXTERNAL_SERVICE_SINK, external_service_sink_of
 from .schemas import json_schema_text
 from .serialization import from_json, from_wire, load_json
 
@@ -169,9 +169,7 @@ def _sink_definition(cls: type, descriptor: ReadModelDescriptor, sink_type: str)
                 Upsert=external.upsert,
                 Remove=external.remove,
                 Read=external.read,
-                Replay=readmodels_pb2.ExternalServiceReplay.Value(
-                    "Disallowed" if external.replay == ExternalServiceReplay.DISALLOWED else "Allowed"
-                ),
+                Replay=readmodels_pb2.ExternalServiceReplay.Value(external.replay.value),
                 Then=[
                     readmodels_pb2.ExternalServiceSinkTarget(
                         Service=target.service, Upsert=target.upsert, Remove=target.remove, Read=target.read

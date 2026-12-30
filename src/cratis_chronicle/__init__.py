@@ -93,6 +93,7 @@ from .event_store import DEFAULT_NAMESPACE, EventStore
 from .events import AppendedEvent, Causation, EventContext, EventGenerationDelivery, EventType, Identity, event_type
 from .external_services import (
     ExternalServiceBuilder,
+    ExternalServiceIdempotency,
     ExternalServiceReplay,
     ExternalServiceSink,
     ExternalServiceSinkTarget,
@@ -205,6 +206,7 @@ __all__ = [
     "CapturedEvent",
     "Captures",
     "ExternalServiceBuilder",
+    "ExternalServiceIdempotency",
     "ExternalServiceReplay",
     "ExternalServiceSink",
     "ExternalServiceSinkTarget",
